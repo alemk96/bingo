@@ -1,0 +1,60 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bingo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bingo_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-bingo}
+    volumes:
+      - bingo_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bingo}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - bingo_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: production
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-bingo}:${POSTGRES_PASSWORD:-bingo_change_me}@postgres:5432/${POSTGRES_DB:-bingo}
+      REDIS_URL: redis://redis:6379/0
+      SESSION_SECRET: ${SESSION_SECRET:-change-this-to-a-long-random-secret}
+      CORS_ORIGINS: ${CORS_ORIGINS:-["https://bingo.example.com"]}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      LOBBY_TTL_HOURS: ${LOBBY_TTL_HOURS:-48}
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      # Esposto solo su localhost: il tuo Nginx esterno + Cloudflare Tunnel farà proxy qui
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+
+volumes:
+  bingo_pg_data:
+  bingo_redis_data:

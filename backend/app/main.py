@@ -1,0 +1,53 @@
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import get_db, init_db
+from app.middleware import (
+    LoggingAndErrorMiddleware,
+    RateLimitMiddleware,
+    SecurityHeadersMiddleware,
+    SessionMiddleware,
+)
+from app.routers.lobbies import router as lobbies_router
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    yield
+
+
+app = FastAPI(
+    title="Bingo Web API",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+# Ordine middleware: l'ultimo aggiunto viene eseguito per primo sulla richiesta
+app.add_middleware(SessionMiddleware)
+app.add_middleware(
+    RateLimitMiddleware, max_requests_per_minute=settings.rate_limit_per_minute
+)
+app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+app.add_middleware(LoggingAndErrorMiddleware)
+
+app.include_router(lobbies_router)
+
+
+@app.get("/api/health", tags=["system"])
+def health_check(db: Session = Depends(get_db)):
+    db.execute(text("SELECT 1"))
+    db_kind = "sqlite" if settings.database_url.startswith("sqlite") else "postgresql"
+    return {"status": "ok", "db": db_kind, "environment": settings.environment}

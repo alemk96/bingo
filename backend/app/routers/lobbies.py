@@ -1,0 +1,373 @@
+import random
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import settings
+from app.db import SessionLocal, get_db
+from app.middleware import verify_session_token
+from app.models import Lobby, Player
+from app.schemas import (
+    BINGO_CELL_COUNT,
+    LobbyCreateRequest,
+    LobbyJoinRequest,
+    LobbyJoinResponse,
+    LobbyResponse,
+    PlayerPublic,
+)
+from app.ws import evaluate_bingo, manager
+
+router = APIRouter(prefix="/api/lobbies", tags=["lobbies"])
+
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _generate_unique_code(db: Session) -> str:
+    for _ in range(10):
+        suffix = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+        code = f"BNG-{suffix}"
+        exists = db.scalar(select(Lobby.id).where(Lobby.code == code))
+        if not exists:
+            return code
+    raise HTTPException(
+        status_code=503, detail="Impossibile generare un codice stanza univoco."
+    )
+
+
+def _get_active_lobby_or_404(db: Session, code: str) -> Lobby:
+    normalized_code = code.strip().upper()
+    lobby = db.scalar(select(Lobby).where(Lobby.code == normalized_code))
+    if not lobby:
+        raise HTTPException(status_code=404, detail="Lobby non trovata.")
+
+    expires_at = lobby.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Questa lobby è scaduta.")
+    return lobby
+
+
+def _to_lobby_response(lobby: Lobby, session_id: str) -> LobbyResponse:
+    return LobbyResponse(
+        id=lobby.id,
+        code=lobby.code,
+        title=lobby.title,
+        status=lobby.status,
+        shared_items_count=len(lobby.shared_items),
+        player_count=len(lobby.players),
+        is_host=lobby.host_session_id == session_id,
+        created_at=lobby.created_at,
+        expires_at=lobby.expires_at,
+    )
+
+
+def _to_player_public(player: Player) -> PlayerPublic:
+    return PlayerPublic(
+        id=player.id,
+        nickname=player.nickname,
+        use_shared_items=player.use_shared_items,
+        marked_count=sum(1 for cell in player.marked_cells if cell),
+        has_bingo=player.has_bingo,
+        joined_at=player.joined_at,
+    )
+
+
+def _build_join_response(
+    lobby: Lobby, player: Player, session_id: str
+) -> LobbyJoinResponse:
+    players = [_to_player_public(p) for p in lobby.players]
+    return LobbyJoinResponse(
+        lobby=_to_lobby_response(lobby, session_id),
+        player=_to_player_public(player),
+        grid_items=list(player.grid_items),
+        marked_cells=list(player.marked_cells),
+        players=players,
+    )
+
+
+@router.post("", response_model=LobbyResponse, status_code=201)
+def create_lobby(
+    payload: LobbyCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    lobby = Lobby(
+        code=_generate_unique_code(db),
+        title=payload.title,
+        shared_items=payload.shared_items,
+        status="waiting",
+        host_session_id=request.state.session_id,
+        created_at=now,
+        expires_at=now + timedelta(hours=settings.lobby_ttl_hours),
+    )
+    db.add(lobby)
+    db.commit()
+    db.refresh(lobby)
+    return _to_lobby_response(lobby, request.state.session_id)
+
+
+@router.get("/{code}", response_model=LobbyResponse)
+def get_lobby(
+    code: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    return _to_lobby_response(lobby, request.state.session_id)
+
+
+@router.get("/{code}/me", response_model=LobbyJoinResponse)
+def get_my_lobby_session(
+    code: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    player = db.scalar(
+        select(Player).where(
+            Player.lobby_id == lobby.id,
+            Player.session_id == request.state.session_id,
+        )
+    )
+    if not player:
+        raise HTTPException(
+            status_code=404, detail="Non sei ancora entrato in questa lobby."
+        )
+    return _build_join_response(lobby, player, request.state.session_id)
+
+
+@router.post("/{code}/join", response_model=LobbyJoinResponse)
+async def join_lobby(
+    code: str,
+    payload: LobbyJoinRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+
+    existing = db.scalar(
+        select(Player).where(
+            Player.lobby_id == lobby.id,
+            Player.session_id == session_id,
+        )
+    )
+    if existing:
+        return _build_join_response(lobby, existing, session_id)
+
+    source_items = (
+        list(lobby.shared_items)
+        if payload.use_shared_items
+        else list(payload.custom_items or [])
+    )
+    shuffled_grid = random.sample(source_items, len(source_items))
+
+    player = Player(
+        lobby_id=lobby.id,
+        session_id=session_id,
+        nickname=payload.nickname,
+        use_shared_items=payload.use_shared_items,
+        grid_items=shuffled_grid,
+        marked_cells=[False] * BINGO_CELL_COUNT,
+        has_bingo=False,
+    )
+    if lobby.status == "waiting":
+        lobby.status = "playing"
+
+    db.add(player)
+    db.commit()
+    db.refresh(lobby)
+    db.refresh(player)
+
+    await manager.broadcast(
+        lobby.code,
+        {
+            "type": "players_update",
+            "players": [_to_player_public(p).model_dump(mode="json") for p in lobby.players],
+        },
+    )
+    await manager.broadcast(
+        lobby.code,
+        {
+            "type": "lobby_event",
+            "action": "joined",
+            "nickname": player.nickname,
+        },
+    )
+    return _build_join_response(lobby, player, session_id)
+
+
+@router.post("/{code}/leave")
+async def leave_lobby(
+    code: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+
+    player = db.scalar(
+        select(Player).where(
+            Player.lobby_id == lobby.id,
+            Player.session_id == session_id,
+        )
+    )
+    if not player:
+        return {"status": "ok", "lobby_deleted": False}
+
+    is_host = lobby.host_session_id == session_id
+    nickname = player.nickname
+    lobby_code = lobby.code
+
+    db.delete(player)
+    db.flush()
+    db.refresh(lobby)
+
+    remaining_players = list(lobby.players)
+    if is_host or len(remaining_players) == 0:
+        reason = (
+            "L'host ha lasciato la partita: la lobby è stata chiusa."
+            if is_host
+            else "Tutti i giocatori sono usciti: la lobby è stata chiusa."
+        )
+        db.delete(lobby)
+        db.commit()
+        await manager.broadcast(
+            lobby_code,
+            {"type": "lobby_closed", "reason": reason},
+        )
+        return {"status": "ok", "lobby_deleted": True}
+
+    db.commit()
+    await manager.broadcast(
+        lobby_code,
+        {
+            "type": "players_update",
+            "players": [
+                _to_player_public(p).model_dump(mode="json")
+                for p in remaining_players
+            ],
+        },
+    )
+    await manager.broadcast(
+        lobby_code,
+        {
+            "type": "lobby_event",
+            "action": "left",
+            "nickname": nickname,
+        },
+    )
+    return {"status": "ok", "lobby_deleted": False}
+
+
+@router.websocket("/{code}/ws")
+async def lobby_websocket(websocket: WebSocket, code: str):
+    raw_token = websocket.cookies.get(
+        settings.session_cookie_name
+    ) or websocket.query_params.get("token")
+    session_id = verify_session_token(raw_token)
+    if not session_id:
+        await websocket.close(code=4401)
+        return
+
+    normalized_code = code.strip().upper()
+    db = SessionLocal()
+    try:
+        lobby = db.scalar(select(Lobby).where(Lobby.code == normalized_code))
+        if not lobby:
+            await websocket.close(code=4404)
+            return
+
+        player = db.scalar(
+            select(Player).where(
+                Player.lobby_id == lobby.id,
+                Player.session_id == session_id,
+            )
+        )
+        if not player:
+            await websocket.close(code=4403)
+            return
+
+        player_id = player.id
+        player_nickname = player.nickname
+    finally:
+        db.close()
+
+    await manager.connect(normalized_code, player_id, websocket)
+
+    try:
+        while True:
+            data = await websocket.receive_json()
+            msg_type = data.get("type")
+
+            db = SessionLocal()
+            try:
+                lobby = db.scalar(select(Lobby).where(Lobby.code == normalized_code))
+                player = db.scalar(select(Player).where(Player.id == player_id))
+                if not lobby or not player:
+                    break
+
+                if msg_type == "toggle_cell":
+                    idx = data.get("index")
+                    if not isinstance(idx, int) or not (0 <= idx < BINGO_CELL_COUNT):
+                        continue
+
+                    marked = list(player.marked_cells)
+                    marked[idx] = not marked[idx]
+                    was_bingo = player.has_bingo
+                    now_bingo, is_full = evaluate_bingo(marked)
+
+                    player.marked_cells = marked
+                    player.has_bingo = now_bingo
+                    db.commit()
+                    db.refresh(lobby)
+
+                    await manager.broadcast(
+                        normalized_code,
+                        {
+                            "type": "players_update",
+                            "players": [
+                                _to_player_public(p).model_dump(mode="json")
+                                for p in lobby.players
+                            ],
+                        },
+                    )
+
+                    if not was_bingo and now_bingo:
+                        await manager.broadcast(
+                            normalized_code,
+                            {
+                                "type": "bingo_achieved",
+                                "player_id": player_id,
+                                "nickname": player_nickname,
+                                "is_full_card": is_full,
+                            },
+                        )
+
+                elif msg_type == "reset_marks":
+                    player.marked_cells = [False] * BINGO_CELL_COUNT
+                    player.has_bingo = False
+                    db.commit()
+                    db.refresh(lobby)
+
+                    await manager.broadcast(
+                        normalized_code,
+                        {
+                            "type": "players_update",
+                            "players": [
+                                _to_player_public(p).model_dump(mode="json")
+                                for p in lobby.players
+                            ],
+                        },
+                    )
+            finally:
+                db.close()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        manager.disconnect(normalized_code, player_id)
