@@ -1,12 +1,23 @@
 from collections.abc import Generator
 
-from sqlalchemy import create_engine
+from sqlalchemy import URL, create_engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
 
 
 def _build_engine():
+    if settings.postgres_host and settings.postgres_user and settings.postgres_db:
+        url = URL.create(
+            drivername="postgresql+psycopg",
+            username=settings.postgres_user,
+            password=settings.postgres_password,
+            host=settings.postgres_host,
+            port=settings.postgres_port,
+            database=settings.postgres_db,
+        )
+        return create_engine(url, pool_pre_ping=True)
+
     is_sqlite = settings.database_url.startswith("sqlite")
     connect_args = {"check_same_thread": False} if is_sqlite else {}
     return create_engine(

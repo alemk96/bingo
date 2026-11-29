@@ -6,6 +6,11 @@ class Settings(BaseSettings):
 
     environment: str = "development"
     database_url: str = "sqlite:///./bingo_dev.db"
+    postgres_host: str | None = None
+    postgres_port: int = 5432
+    postgres_user: str | None = None
+    postgres_password: str | None = None
+    postgres_db: str | None = None
     redis_url: str = "redis://localhost:6379/0"
     session_secret: str = "dev-secret-change-in-production"
     session_cookie_name: str = "bingo_session"

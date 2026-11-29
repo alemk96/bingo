@@ -49,5 +49,6 @@ app.include_router(lobbies_router)
 @app.get("/api/health", tags=["system"])
 def health_check(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))
-    db_kind = "sqlite" if settings.database_url.startswith("sqlite") else "postgresql"
+    is_postgres = bool(settings.postgres_host) or not settings.database_url.startswith("sqlite")
+    db_kind = "postgresql" if is_postgres else "sqlite"
     return {"status": "ok", "db": db_kind, "environment": settings.environment}
