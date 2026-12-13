@@ -132,6 +132,12 @@ export const CARD_THEMES: CardTheme[] = [
   },
 ]
 
+export function isValidThemeId(value: unknown): value is CardThemeId {
+  return (
+    typeof value === 'string' && CARD_THEMES.some((item) => item.id === value)
+  )
+}
+
 export function getCardTheme(id: CardThemeId | string | undefined): CardTheme {
   return CARD_THEMES.find((t) => t.id === id) ?? CARD_THEMES[0]
 }

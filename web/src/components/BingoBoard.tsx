@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   BINGO_CELL_COUNT,
   evaluateBingo,
@@ -26,8 +27,9 @@ export function BingoBoard({
   onToggleCell,
   onResetMarks,
   onGoToCreate,
-  exitLabel = 'Nuova scheda',
+  exitLabel,
 }: BingoBoardProps) {
+  const { t } = useTranslation()
   const theme = useMemo(() => getCardTheme(themeId), [themeId])
   const evaluation = useMemo(() => evaluateBingo(marked), [marked])
 
@@ -35,18 +37,17 @@ export function BingoBoard({
     return (
       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-slate-50/70 p-8 text-center dark:border-slate-700 dark:bg-slate-800/40">
         <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-          Nessuna scheda attiva al momento.
+          {t('board.emptyTitle')}
         </p>
         <p className="mt-1 max-w-xs text-xs text-slate-500 dark:text-slate-400">
-          Crea prima una scheda da 25 caselle per iniziare a giocare e segnare
-          le voci con la X.
+          {t('board.emptyDesc')}
         </p>
         <button
           type="button"
           onClick={onGoToCreate}
           className="mt-4 inline-flex items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700"
         >
-          Vai a Crea Scheda
+          {t('board.goToCreate')}
         </button>
       </div>
     )
@@ -56,7 +57,6 @@ export function BingoBoard({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Banner vittoria automatico */}
       {(evaluation.isFullCard || evaluation.lineCount > 0) && (
         <div
           role="status"
@@ -68,28 +68,27 @@ export function BingoBoard({
         >
           <p className="text-sm font-bold">
             {evaluation.isFullCard
-              ? 'BINGO! Hai completato tutta la scheda!'
-              : `CINQUINA! Hai completato ${evaluation.lineCount} ${
-                  evaluation.lineCount === 1 ? 'linea' : 'linee'
-                }!`}
+              ? t('board.bingoFull')
+              : t('board.lineWon', { count: evaluation.lineCount })}
           </p>
         </div>
       )}
 
-      {/* Intestazione partita */}
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Tocca una casella per segnare o rimuovere la X
+            {t('board.tapHint')}
           </p>
         </div>
 
         <span className="shrink-0 rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-          {markedCount} / {BINGO_CELL_COUNT} segnate
+          {t('board.markedCount', {
+            count: markedCount,
+            total: BINGO_CELL_COUNT,
+          })}
         </span>
       </div>
 
-      {/* Griglia 5x5 interattiva mobile-first */}
       <div
         className={`print-card-container rounded-2xl border p-2.5 sm:p-3.5 ${theme.cardBorder} ${theme.cardBg}`}
       >
@@ -147,21 +146,20 @@ export function BingoBoard({
         </div>
       </div>
 
-      {/* Controlli partita & Export */}
       <div className="no-print grid grid-cols-2 gap-2 sm:grid-cols-4">
         <button
           type="button"
           onClick={() => downloadCardAsPng(title, gridItems, theme, marked)}
           className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
         >
-          Scarica PNG
+          {t('board.downloadPng')}
         </button>
         <button
           type="button"
           onClick={() => window.print()}
           className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
         >
-          Stampa / PDF
+          {t('board.printPdf')}
         </button>
         <button
           type="button"
@@ -169,14 +167,14 @@ export function BingoBoard({
           disabled={markedCount === 0}
           className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:text-sm"
         >
-          Azzera X
+          {t('board.resetX')}
         </button>
         <button
           type="button"
           onClick={onGoToCreate}
           className="inline-flex items-center justify-center rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800 sm:text-sm"
         >
-          {exitLabel}
+          {exitLabel ?? t('board.newCard')}
         </button>
       </div>
     </div>

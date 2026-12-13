@@ -3,7 +3,7 @@ import time
 from collections import defaultdict, deque
 from uuid import uuid4
 
-from fastapi import Request
+from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from itsdangerous import BadSignature, URLSafeSerializer
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -14,26 +14,61 @@ logger = logging.getLogger("bingo.api")
 
 _serializer = URLSafeSerializer(settings.session_secret, salt="bingo-session")
 
+_PUBLIC_PATHS = {
+    "/api/health",
+    "/api/auth/login",
+    "/api/auth/register",
+    "/api/auth/logout",
+    "/api/auth/me",
+}
 
-def sign_session_id(session_id: str) -> str:
-    return _serializer.dumps(session_id)
+
+def sign_session_payload(session_id: str, user_id: str | None = None) -> str:
+    return _serializer.dumps({"sid": session_id, "uid": user_id})
+
+
+def verify_session_payload(token: str | None) -> tuple[str | None, str | None]:
+    if not token:
+        return None, None
+    try:
+        value = _serializer.loads(token)
+        if isinstance(value, dict):
+            sid = value.get("sid")
+            uid = value.get("uid")
+            return (
+                sid if isinstance(sid, str) and sid else None,
+                uid if isinstance(uid, str) and uid else None,
+            )
+        if isinstance(value, str) and value:
+            return value, None
+        return None, None
+    except BadSignature:
+        return None, None
 
 
 def verify_session_token(token: str | None) -> str | None:
-    if not token:
-        return None
-    try:
-        value = _serializer.loads(token)
-        return value if isinstance(value, str) and value else None
-    except BadSignature:
-        return None
+    sid, _ = verify_session_payload(token)
+    return sid
+
+
+def set_session_cookie(
+    response: Response, session_id: str, user_id: str | None
+) -> None:
+    response.set_cookie(
+        key=settings.session_cookie_name,
+        value=sign_session_payload(session_id, user_id),
+        httponly=True,
+        samesite="lax",
+        secure=settings.environment == "production",
+        max_age=60 * 60 * 24 * 7,
+    )
 
 
 class SessionMiddleware(BaseHTTPMiddleware):
     """
-    Gestisce automaticamente la sessione anonima del giocatore tramite cookie
-    HttpOnly firmato (o header X-Player-Session), rendendo `request.state.session_id`
-    disponibile a tutti gli endpoint senza duplicare controlli di autenticazione.
+    Gestisce automaticamente la sessione e l'autenticazione tramite cookie
+    HttpOnly firmato (o header X-Player-Session), popolando `request.state.session_id`
+    e `request.state.user_id` e bloccando con 401 le rotte protette.
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -41,23 +76,35 @@ class SessionMiddleware(BaseHTTPMiddleware):
             settings.session_cookie_name
         ) or request.headers.get("X-Player-Session")
 
-        session_id = verify_session_token(raw_token)
+        session_id, user_id = verify_session_payload(raw_token)
         is_new = session_id is None
         if is_new:
             session_id = uuid4().hex
 
         request.state.session_id = session_id
+        request.state.user_id = user_id
+
+        path = request.url.path
+        if (
+            request.method != "OPTIONS"
+            and path.startswith("/api/")
+            and path not in _PUBLIC_PATHS
+            and not user_id
+        ):
+            response = JSONResponse(
+                status_code=401,
+                content={"detail": "Autenticazione richiesta."},
+            )
+            if is_new:
+                set_session_cookie(response, session_id, None)
+            return response
+
         response = await call_next(request)
 
-        if is_new:
-            response.set_cookie(
-                key=settings.session_cookie_name,
-                value=sign_session_id(session_id),
-                httponly=True,
-                samesite="lax",
-                secure=settings.environment == "production",
-                max_age=60 * 60 * 24 * 7,
-            )
+        if is_new and settings.session_cookie_name not in response.headers.get(
+            "set-cookie", ""
+        ):
+            set_session_cookie(response, session_id, user_id)
         return response
 
 

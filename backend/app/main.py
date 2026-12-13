@@ -13,7 +13,10 @@ from app.middleware import (
     SecurityHeadersMiddleware,
     SessionMiddleware,
 )
+from app.routers.auth import router as auth_router
+from app.routers.cards import router as cards_router
 from app.routers.lobbies import router as lobbies_router
+from app.routers.users import router as users_router
 
 
 @asynccontextmanager
@@ -43,6 +46,9 @@ app.add_middleware(
 )
 app.add_middleware(LoggingAndErrorMiddleware)
 
+app.include_router(auth_router)
+app.include_router(cards_router)
+app.include_router(users_router)
 app.include_router(lobbies_router)
 
 

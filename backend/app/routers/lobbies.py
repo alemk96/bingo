@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal, get_db
-from app.middleware import verify_session_token
+from app.middleware import verify_session_payload
 from app.models import Lobby, Player
 from app.schemas import (
     BINGO_CELL_COUNT,
@@ -270,8 +270,8 @@ async def lobby_websocket(websocket: WebSocket, code: str):
     raw_token = websocket.cookies.get(
         settings.session_cookie_name
     ) or websocket.query_params.get("token")
-    session_id = verify_session_token(raw_token)
-    if not session_id:
+    session_id, user_id = verify_session_payload(raw_token)
+    if not session_id or not user_id:
         await websocket.close(code=4401)
         return
 

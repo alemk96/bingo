@@ -1,7 +1,7 @@
 env 
 generated_bingocards
 questions*.txt
-
+bingo_dev.db
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]

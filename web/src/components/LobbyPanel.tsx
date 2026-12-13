@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   BINGO_CELL_COUNT,
   parseBulkItems,
@@ -43,6 +44,7 @@ interface BingoNotification {
 
 interface LobbyPanelProps {
   defaultTitle: string
+  defaultNickname?: string
   themeId: CardThemeId
   currentGridItems: string[] | null
   initialJoinCode: string
@@ -50,10 +52,12 @@ interface LobbyPanelProps {
 
 export function LobbyPanel({
   defaultTitle,
+  defaultNickname,
   themeId,
   currentGridItems,
   initialJoinCode,
 }: LobbyPanelProps) {
+  const { t } = useTranslation()
   const hasCurrentCard =
     Array.isArray(currentGridItems) &&
     currentGridItems.length === BINGO_CELL_COUNT
@@ -71,15 +75,13 @@ export function LobbyPanel({
   const [joinError, setJoinError] = useState<string | null>(null)
   const [foundLobby, setFoundLobby] = useState<LobbyInfo | null>(null)
 
-  // Stato form ingresso (voci condivise vs set personalizzato)
-  const [nickname, setNickname] = useState('')
+  const [nickname, setNickname] = useState(defaultNickname ?? '')
   const [useSharedItems, setUseSharedItems] = useState(true)
   const [personalText, setPersonalText] = useState(() =>
     hasCurrentCard && currentGridItems ? currentGridItems.join('\n') : '',
   )
   const [joining, setJoining] = useState(false)
 
-  // Stato partita multiplayer attiva
   const [activeLobby, setActiveLobby] = useState<LobbyInfo | null>(null)
   const [myPlayer, setMyPlayer] = useState<PlayerPublic | null>(null)
   const [gridItems, setGridItems] = useState<string[] | null>(null)
@@ -115,7 +117,6 @@ export function LobbyPanel({
     return `${window.location.origin}/?lobby=${encodeURIComponent(code)}`
   }, [activeLobby, createdLobby])
 
-  // Ripristino automatico se si apre da link ?lobby=CODE
   useEffect(() => {
     if (!initialJoinCode) return
     let cancelled = false
@@ -147,7 +148,7 @@ export function LobbyPanel({
           if (!cancelled) setFoundLobby(lobby)
         }
       } catch {
-        // Ignora errori di rete iniziali
+        // Ignore initial network errors
       }
     }
 
@@ -157,7 +158,6 @@ export function LobbyPanel({
     }
   }, [initialJoinCode])
 
-  // Connessione WebSocket quando si è dentro una lobby
   useEffect(() => {
     if (!activeLobby || !myPlayer) return
 
@@ -180,20 +180,18 @@ export function LobbyPanel({
         } else if (msg.type === 'bingo_achieved') {
           setBingoAlert({
             playerId: String(msg.player_id ?? ''),
-            nickname: String(msg.nickname ?? 'Un giocatore'),
+            nickname: String(msg.nickname ?? 'Player'),
             isFullCard: Boolean(msg.is_full_card),
           })
         } else if (msg.type === 'lobby_event') {
-          const who = String(msg.nickname ?? 'Un giocatore')
-          const text =
+          const who = String(msg.nickname ?? 'Player')
+          setActivityNotice(
             msg.action === 'left'
-              ? `${who} ha lasciato la lobby.`
-              : `${who} è entrato nella lobby.`
-          setActivityNotice(text)
-        } else if (msg.type === 'lobby_closed') {
-          const reason = String(
-            msg.reason ?? 'La lobby è stata chiusa.',
+              ? t('lobby.playerLeft', { name: who })
+              : t('lobby.playerJoined', { name: who }),
           )
+        } else if (msg.type === 'lobby_closed') {
+          const reason = String(msg.reason ?? t('lobby.lobbyClosedDefault'))
           ws.close()
           setActiveLobby(null)
           setMyPlayer(null)
@@ -206,7 +204,7 @@ export function LobbyPanel({
           setJoinError(reason)
         }
       } catch {
-        // Ignora messaggi malformati
+        // Ignore malformed messages
       }
     }
 
@@ -215,15 +213,15 @@ export function LobbyPanel({
       wsRef.current = null
       setWsConnected(false)
     }
-  }, [activeLobby, myPlayer])
+  }, [activeLobby, myPlayer, t])
 
   const handleCopy = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text)
-      setCopiedFeedback(`${label} copiato!`)
+      setCopiedFeedback(t('lobby.copied', { label }))
       setTimeout(() => setCopiedFeedback(null), 2000)
     } catch {
-      setCopiedFeedback('Copia non supportata dal browser')
+      setCopiedFeedback(t('lobby.copyUnsupported'))
     }
   }
 
@@ -231,12 +229,12 @@ export function LobbyPanel({
     if (!navigator.share) return
     try {
       await navigator.share({
-        title: `Lobby Bingo: ${lobby.title}`,
-        text: `Entra nella mia lobby Bingo! Codice: ${lobby.code}`,
+        title: `Bingo Lobby: ${lobby.title}`,
+        text: `${lobby.code}`,
         url: `${window.location.origin}/?lobby=${encodeURIComponent(lobby.code)}`,
       })
     } catch {
-      // Utente ha annullato
+      // User cancelled
     }
   }
 
@@ -256,7 +254,7 @@ export function LobbyPanel({
       })
       const data = await res.json()
       if (!res.ok) {
-        throw new Error(data.detail || 'Errore nella creazione della lobby.')
+        throw new Error(data.detail || t('lobby.createError'))
       }
       const lobby = data as LobbyInfo
       setCreatedLobby(lobby)
@@ -264,7 +262,7 @@ export function LobbyPanel({
       setJoinCode(lobby.code)
     } catch (err) {
       setCreateError(
-        err instanceof Error ? err.message : 'Errore di connessione al server.',
+        err instanceof Error ? err.message : t('cards.networkError'),
       )
     } finally {
       setCreating(false)
@@ -298,12 +296,12 @@ export function LobbyPanel({
       })
       const data = await res.json()
       if (!res.ok) {
-        throw new Error(data.detail || 'Lobby non trovata.')
+        throw new Error(data.detail || t('lobby.notFoundError'))
       }
       setFoundLobby(data as LobbyInfo)
     } catch (err) {
       setJoinError(
-        err instanceof Error ? err.message : 'Errore di connessione al server.',
+        err instanceof Error ? err.message : t('cards.networkError'),
       )
     } finally {
       setSearching(false)
@@ -332,7 +330,7 @@ export function LobbyPanel({
       )
       const data = await res.json()
       if (!res.ok) {
-        throw new Error(data.detail || 'Impossibile entrare nella lobby.')
+        throw new Error(data.detail || t('lobby.joinError'))
       }
       const joined = data as LobbyJoinResponse
       setActiveLobby(joined.lobby)
@@ -343,7 +341,7 @@ export function LobbyPanel({
       setBingoAlert(null)
     } catch (err) {
       setJoinError(
-        err instanceof Error ? err.message : 'Errore di connessione al server.',
+        err instanceof Error ? err.message : t('cards.networkError'),
       )
     } finally {
       setJoining(false)
@@ -387,16 +385,14 @@ export function LobbyPanel({
           credentials: 'include',
         })
       } catch {
-        // Ignora errori di rete in uscita
+        // Ignore network errors
       }
     }
   }
 
-  // Vista partita attiva in Lobby
   if (activeLobby && myPlayer && gridItems) {
     return (
       <div className="flex flex-col gap-4">
-        {/* Notifica realtime Bingo */}
         {bingoAlert && (
           <div
             role="alert"
@@ -404,40 +400,44 @@ export function LobbyPanel({
           >
             <p className="text-sm font-bold">
               {bingoAlert.isFullCard
-                ? `BINGO TOTALE! ${bingoAlert.nickname} ha completato tutta la scheda!`
-                : `BINGO! ${bingoAlert.nickname} ha completato una linea!`}
+                ? t('lobby.bingoFullAlert', { name: bingoAlert.nickname })
+                : t('lobby.bingoLineAlert', { name: bingoAlert.nickname })}
             </p>
             <button
               type="button"
               onClick={() => setBingoAlert(null)}
               className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100"
             >
-              Chiudi
+              {t('lobby.close')}
             </button>
           </div>
         )}
 
-        {/* Info stanza + link rapido */}
         <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
           <div className="flex items-center gap-2">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
                 wsConnected ? 'bg-emerald-500' : 'bg-amber-400'
               }`}
-              title={wsConnected ? 'Connesso in tempo reale' : 'Connessione...'}
+              title={
+                wsConnected
+                  ? t('lobby.connectedTitle')
+                  : t('lobby.connectingTitle')
+              }
             />
             <span className="text-xs font-semibold text-slate-700">
-              Stanza: <span className="font-mono">{activeLobby.code}</span>
+              {t('lobby.roomLabel')}{' '}
+              <span className="font-mono">{activeLobby.code}</span>
             </span>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleCopy(shareUrl, 'Link')}
+              onClick={() => handleCopy(shareUrl, t('lobby.linkLabel'))}
               className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
             >
-              Copia link
+              {t('lobby.copyLink')}
             </button>
             {typeof navigator !== 'undefined' && 'share' in navigator && (
               <button
@@ -445,7 +445,7 @@ export function LobbyPanel({
                 onClick={() => handleNativeShare(activeLobby)}
                 className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
               >
-                Invita
+                {t('lobby.invite')}
               </button>
             )}
           </div>
@@ -470,10 +470,9 @@ export function LobbyPanel({
           </div>
         )}
 
-        {/* Lista giocatori in tempo reale */}
         <div className="no-print rounded-2xl border border-slate-200 bg-white p-3">
           <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Giocatori ({players.length})
+            {t('lobby.playersTitle', { count: players.length })}
           </p>
           <div className="flex flex-wrap gap-2">
             {players.map((p) => (
@@ -501,7 +500,6 @@ export function LobbyPanel({
           </div>
         </div>
 
-        {/* Scheda interattiva */}
         <BingoBoard
           title={activeLobby.title}
           themeId={themeId}
@@ -510,7 +508,7 @@ export function LobbyPanel({
           onToggleCell={handleToggleCell}
           onResetMarks={handleResetMarks}
           onGoToCreate={handleLeaveLobby}
-          exitLabel="Esci dalla lobby"
+          exitLabel={t('board.leaveLobby')}
         />
       </div>
     )
@@ -518,13 +516,12 @@ export function LobbyPanel({
 
   return (
     <div className="flex flex-col gap-6">
-      {/* Sezione Crea Lobby */}
       <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40 sm:p-5">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Crea una nuova Lobby
+          {t('lobby.createTitle')}
         </h2>
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-          Genera un codice stanza e un link da condividere con gli amici.
+          {t('lobby.createDesc')}
         </p>
 
         <div className="mt-4 flex flex-col gap-3">
@@ -533,14 +530,14 @@ export function LobbyPanel({
               htmlFor="lobby-title"
               className="block text-xs font-medium text-slate-700 dark:text-slate-300"
             >
-              Nome della partita
+              {t('lobby.partyName')}
             </label>
             <input
               id="lobby-title"
               type="text"
               value={lobbyTitle}
               onChange={(e) => setLobbyTitle(e.target.value)}
-              placeholder="Es. Tombola di Natale"
+              placeholder={t('lobby.partyPlaceholder')}
               maxLength={80}
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
@@ -555,8 +552,10 @@ export function LobbyPanel({
                 className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
               />
               <span>
-                Usa le 25 caselle della scheda attiva ({itemsForLobby.length}/
-                {BINGO_CELL_COUNT})
+                {t('lobby.useActiveCard', {
+                  count: itemsForLobby.length,
+                  total: BINGO_CELL_COUNT,
+                })}
               </span>
             </label>
           )}
@@ -568,7 +567,7 @@ export function LobbyPanel({
                   htmlFor="lobby-items"
                   className="font-medium text-slate-700 dark:text-slate-300"
                 >
-                  25 caselle condivise (una per riga)
+                  {t('lobby.sharedItemsLabel')}
                 </label>
                 <span
                   className={`font-semibold ${
@@ -585,7 +584,7 @@ export function LobbyPanel({
                 rows={5}
                 value={customText}
                 onChange={(e) => setCustomText(e.target.value)}
-                placeholder={'Voce 1\nVoce 2\n...'}
+                placeholder={t('creator.bulkPlaceholder')}
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
@@ -603,7 +602,7 @@ export function LobbyPanel({
             onClick={handleCreateLobby}
             className="inline-flex items-center justify-center rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
           >
-            {creating ? 'Creazione in corso...' : 'Crea Lobby e genera link'}
+            {creating ? t('lobby.creating') : t('lobby.createBtn')}
           </button>
         </div>
 
@@ -611,7 +610,7 @@ export function LobbyPanel({
           <div className="mt-4 rounded-xl border border-emerald-200 bg-white p-4 shadow-2xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
-                Lobby pronta
+                {t('lobby.lobbyReady')}
               </span>
               <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
                 {createdLobby.code}
@@ -628,17 +627,19 @@ export function LobbyPanel({
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => handleCopy(createdLobby.code, 'Codice')}
+                onClick={() =>
+                  handleCopy(createdLobby.code, t('lobby.codeLabel'))
+                }
                 className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Copia codice
+                {t('lobby.copyCode')}
               </button>
               <button
                 type="button"
-                onClick={() => handleCopy(shareUrl, 'Link')}
+                onClick={() => handleCopy(shareUrl, t('lobby.linkLabel'))}
                 className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Copia link
+                {t('lobby.copyLink')}
               </button>
               {typeof navigator !== 'undefined' && 'share' in navigator && (
                 <button
@@ -646,7 +647,7 @@ export function LobbyPanel({
                   onClick={() => handleNativeShare(createdLobby)}
                   className="flex-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  Condividi
+                  {t('lobby.shareBtn')}
                 </button>
               )}
             </div>
@@ -660,13 +661,12 @@ export function LobbyPanel({
         )}
       </div>
 
-      {/* Sezione Entra in una Lobby */}
       <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Entra in una Lobby
+          {t('lobby.joinTitle')}
         </h2>
         <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-          Inserisci il codice stanza ricevuto da un amico.
+          {t('lobby.joinDesc')}
         </p>
 
         <form onSubmit={handleLookupLobby} className="mt-3 flex gap-2">
@@ -674,7 +674,7 @@ export function LobbyPanel({
             type="text"
             value={joinCode}
             onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-            placeholder="Es. BNG-7K2M"
+            placeholder={t('lobby.codePlaceholder')}
             maxLength={16}
             className="flex-1 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-mono uppercase text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
@@ -683,7 +683,7 @@ export function LobbyPanel({
             disabled={!joinCode.trim() || searching}
             className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:bg-indigo-600 dark:hover:bg-indigo-700 dark:disabled:bg-slate-800 dark:disabled:text-slate-600"
           >
-            {searching ? '...' : 'Cerca'}
+            {searching ? '...' : t('lobby.searchBtn')}
           </button>
         </form>
 
@@ -712,24 +712,23 @@ export function LobbyPanel({
                 htmlFor="join-nickname"
                 className="block text-xs font-medium text-slate-700"
               >
-                Il tuo nickname
+                {t('lobby.nicknameLabel')}
               </label>
               <input
                 id="join-nickname"
                 type="text"
                 value={nickname}
                 onChange={(e) => setNickname(e.target.value)}
-                placeholder="Es. Marco"
+                placeholder={t('lobby.nicknamePlaceholder')}
                 maxLength={40}
                 required
                 className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
             </div>
 
-            {/* Scelta voci condivise vs set personalizzato */}
             <div className="flex flex-col gap-2">
               <span className="text-xs font-medium text-slate-700">
-                Quali caselle vuoi usare?
+                {t('lobby.itemsChoiceLabel')}
               </span>
               <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800">
                 <input
@@ -739,9 +738,7 @@ export function LobbyPanel({
                   onChange={() => setUseSharedItems(true)}
                   className="text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>
-                  Usa le stesse voci della lobby (mescolate per te)
-                </span>
+                <span>{t('lobby.useSharedChoice')}</span>
               </label>
 
               <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-medium text-slate-800">
@@ -752,7 +749,7 @@ export function LobbyPanel({
                   onChange={() => setUseSharedItems(false)}
                   className="text-indigo-600 focus:ring-indigo-500"
                 />
-                <span>Inserisci un tuo set personalizzato (25 voci)</span>
+                <span>{t('lobby.useCustomChoice')}</span>
               </label>
             </div>
 
@@ -763,7 +760,7 @@ export function LobbyPanel({
                     htmlFor="personal-items"
                     className="font-medium text-slate-700"
                   >
-                    Le tue 25 caselle (una per riga)
+                    {t('lobby.personalItemsLabel')}
                   </label>
                   <span
                     className={`font-semibold ${
@@ -780,7 +777,7 @@ export function LobbyPanel({
                   rows={5}
                   value={personalText}
                   onChange={(e) => setPersonalText(e.target.value)}
-                  placeholder={'Voce 1\nVoce 2\n...'}
+                  placeholder={t('creator.bulkPlaceholder')}
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                 />
               </div>
@@ -791,7 +788,7 @@ export function LobbyPanel({
               disabled={!canJoin}
               className="mt-1 inline-flex items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
             >
-              {joining ? 'Accesso...' : 'Entra nella partita'}
+              {joining ? t('lobby.joining') : t('lobby.joinBtn')}
             </button>
           </form>
         )}

@@ -1,4 +1,10 @@
 import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  fillBulkTextWithHolidayPhrases,
+  fillEmptySlotsWithHolidayPhrases,
+} from '../data/holidayPhrases'
+import { type AppLanguage } from '../i18n'
 import {
   BINGO_CELL_COUNT,
   CARD_THEMES,
@@ -19,6 +25,7 @@ interface CardCreatorProps {
   onTitleChange: (title: string) => void
   onThemeChange: (themeId: CardThemeId) => void
   onGenerateGrid: (items: string[]) => void
+  onSaveCard: (items: string[]) => Promise<boolean>
   onStartPlaying: () => void
 }
 
@@ -31,11 +38,17 @@ export function CardCreator({
   onTitleChange,
   onThemeChange,
   onGenerateGrid,
+  onSaveCard,
   onStartPlaying,
 }: CardCreatorProps) {
+  const { t, i18n } = useTranslation()
+  const lang: AppLanguage = i18n.language.startsWith('en') ? 'en' : 'it'
+
   const [mode, setMode] = useState<InputMode>('bulk')
   const [bulkText, setBulkText] = useState('')
   const [fields, setFields] = useState<string[]>(EMPTY_FIELDS)
+  const [saving, setSaving] = useState(false)
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
 
   const theme = useMemo(() => getCardTheme(themeId), [themeId])
 
@@ -79,6 +92,15 @@ export function CardCreator({
     setFields(EMPTY_FIELDS())
   }
 
+  const handleFillEmpty = () => {
+    if (count >= BINGO_CELL_COUNT) return
+    if (mode === 'bulk') {
+      setBulkText((prev) => fillBulkTextWithHolidayPhrases(prev, lang))
+    } else {
+      setFields((prev) => fillEmptySlotsWithHolidayPhrases(prev, lang))
+    }
+  }
+
   const handleGenerate = () => {
     if (!isExactCount) return
     onGenerateGrid(shuffleItems(parsedItems))
@@ -94,21 +116,20 @@ export function CardCreator({
 
   return (
     <div className="flex flex-col gap-5">
-      {/* Titolo e tema scheda */}
       <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <label
             htmlFor="bingo-title"
             className="block text-sm font-medium text-slate-700 dark:text-slate-300"
           >
-            Titolo della scheda
+            {t('creator.titleLabel')}
           </label>
           <input
             id="bingo-title"
             type="text"
             value={title}
             onChange={(e) => onTitleChange(e.target.value)}
-            placeholder="Es. Christmas Bingo"
+            placeholder={t('creator.titlePlaceholder')}
             maxLength={60}
             className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
           />
@@ -116,7 +137,7 @@ export function CardCreator({
 
         <div>
           <span className="block text-sm font-medium text-slate-700 dark:text-slate-300">
-            Tema colore scheda
+            {t('creator.themeLabel')}
           </span>
           <div className="mt-1.5 grid grid-cols-4 gap-2">
             {CARD_THEMES.map((item) => {
@@ -136,7 +157,7 @@ export function CardCreator({
                   <span
                     className={`h-3.5 w-3.5 rounded-full ${item.swatchClass}`}
                   />
-                  <span>{item.label}</span>
+                  <span>{t(`cardThemes.${item.id}`)}</span>
                 </button>
               )
             })}
@@ -144,11 +165,10 @@ export function CardCreator({
         </div>
       </div>
 
-      {/* Selettore modalità input + contatore */}
       <div className="no-print flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
-          aria-label="Modalità inserimento caselle"
+          aria-label={t('creator.inputModeAria')}
           className="inline-flex rounded-xl bg-slate-100 p-1 dark:bg-slate-800"
         >
           <button
@@ -162,7 +182,7 @@ export function CardCreator({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            Incolla lista
+            {t('creator.bulkTab')}
           </button>
           <button
             type="button"
@@ -175,7 +195,7 @@ export function CardCreator({
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            25 campi
+            {t('creator.fieldsTab')}
           </button>
         </div>
 
@@ -193,15 +213,22 @@ export function CardCreator({
           </span>
           <button
             type="button"
+            onClick={handleFillEmpty}
+            disabled={count >= BINGO_CELL_COUNT}
+            className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-900/60"
+          >
+            {t('creator.fillEmpty')}
+          </button>
+          <button
+            type="button"
             onClick={handleClear}
             className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
           >
-            Svuota
+            {t('creator.clear')}
           </button>
         </div>
       </div>
 
-      {/* Input caselle */}
       <div className="no-print">
         {mode === 'bulk' ? (
           <div>
@@ -209,14 +236,14 @@ export function CardCreator({
               htmlFor="bulk-items"
               className="block text-xs text-slate-500 dark:text-slate-400"
             >
-              Inserisci una voce per riga (esattamente 25 voci).
+              {t('creator.bulkHint')}
             </label>
             <textarea
               id="bulk-items"
               rows={8}
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
-              placeholder={'Voce 1\nVoce 2\nVoce 3\n...'}
+              placeholder={t('creator.bulkPlaceholder')}
               className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white p-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
           </div>
@@ -231,8 +258,8 @@ export function CardCreator({
                   type="text"
                   value={value}
                   onChange={(e) => handleFieldChange(idx, e.target.value)}
-                  placeholder={`Casella ${idx + 1}`}
-                  aria-label={`Casella ${idx + 1}`}
+                  placeholder={t('creator.cellPlaceholder', { num: idx + 1 })}
+                  aria-label={t('creator.cellPlaceholder', { num: idx + 1 })}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
@@ -241,21 +268,22 @@ export function CardCreator({
         )}
       </div>
 
-      {/* Messaggi di validazione / avvisi */}
       {count > BINGO_CELL_COUNT && (
         <p className="no-print rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
-          Hai inserito {count} voci: rimuovine {count - BINGO_CELL_COUNT} per
-          arrivare esattamente a {BINGO_CELL_COUNT}.
+          {t('creator.tooManyItems', {
+            count,
+            extra: count - BINGO_CELL_COUNT,
+            target: BINGO_CELL_COUNT,
+          })}
         </p>
       )}
 
       {duplicates.length > 0 && (
         <p className="no-print rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
-          Attenzione: sono presenti voci duplicate ({duplicates.join(', ')}).
+          {t('creator.duplicatesWarning', { list: duplicates.join(', ') })}
         </p>
       )}
 
-      {/* Azioni generazione */}
       <div className="no-print flex flex-col gap-2 sm:flex-row">
         <button
           type="button"
@@ -263,7 +291,7 @@ export function CardCreator({
           disabled={!isExactCount}
           className="inline-flex flex-1 items-center justify-center rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
         >
-          Genera griglia 5×5
+          {t('creator.generateBtn')}
         </button>
 
         {gridItems && (
@@ -273,20 +301,19 @@ export function CardCreator({
               onClick={handleReshuffle}
               className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
             >
-              Mescola ordine
+              {t('creator.reshuffleBtn')}
             </button>
             <button
               type="button"
               onClick={onStartPlaying}
               className="inline-flex items-center justify-center rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-700"
             >
-              Gioca ora
+              {t('creator.playNowBtn')}
             </button>
           </>
         )}
       </div>
 
-      {/* Anteprima griglia 5x5 randomica + export */}
       {gridItems && (
         <div className="flex flex-col gap-3">
           <div
@@ -299,7 +326,7 @@ export function CardCreator({
                 {title.trim() || 'Bingo'}
               </h2>
               <span className="no-print shrink-0 text-xs opacity-65">
-                Anteprima 5×5
+                {t('creator.previewTitle')}
               </span>
             </div>
 
@@ -325,16 +352,37 @@ export function CardCreator({
               onClick={() => downloadCardAsPng(title, gridItems, theme)}
               className="inline-flex flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
             >
-              Scarica PNG
+              {t('creator.downloadPng')}
             </button>
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="inline-flex flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
-              Stampa / PDF
+              {t('creator.printPdf')}
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true)
+                setSaveFeedback(null)
+                const ok = await onSaveCard(gridItems)
+                setSaving(false)
+                setSaveFeedback(
+                  ok ? t('creator.saveSuccess') : t('creator.saveError'),
+                )
+              }}
+              className="inline-flex flex-1 items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
+            >
+              {saving ? t('creator.saving') : t('creator.saveToProfile')}
             </button>
           </div>
+          {saveFeedback && (
+            <p className="no-print text-center text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              {saveFeedback}
+            </p>
+          )}
         </div>
       )}
     </div>

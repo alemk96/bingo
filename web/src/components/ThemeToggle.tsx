@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 
 export type AppearanceMode = 'system' | 'light' | 'dark'
 
@@ -11,7 +12,7 @@ function loadAppearance(): AppearanceMode {
       return saved
     }
   } catch {
-    // Ignora errori localStorage
+    // Ignore storage errors
   }
   return 'system'
 }
@@ -22,13 +23,14 @@ function applyAppearance(mode: AppearanceMode) {
   document.documentElement.classList.toggle('dark', isDark)
 }
 
-const OPTIONS: { id: AppearanceMode; label: string }[] = [
-  { id: 'system', label: 'Sistema' },
-  { id: 'light', label: 'Chiaro' },
-  { id: 'dark', label: 'Scuro' },
+const OPTIONS: { id: AppearanceMode; key: string }[] = [
+  { id: 'system', key: 'theme.system' },
+  { id: 'light', key: 'theme.light' },
+  { id: 'dark', key: 'theme.dark' },
 ]
 
 export function ThemeToggle() {
+  const { t } = useTranslation()
   const [mode, setMode] = useState<AppearanceMode>(() => loadAppearance())
 
   useEffect(() => {
@@ -36,7 +38,7 @@ export function ThemeToggle() {
     try {
       localStorage.setItem(APPEARANCE_KEY, mode)
     } catch {
-      // Ignora errori localStorage
+      // Ignore storage errors
     }
 
     if (mode !== 'system') return
@@ -49,7 +51,7 @@ export function ThemeToggle() {
   return (
     <div
       role="group"
-      aria-label="Tema interfaccia"
+      aria-label={t('theme.ariaLabel')}
       className="inline-flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800"
     >
       {OPTIONS.map((opt) => {
@@ -66,7 +68,7 @@ export function ThemeToggle() {
                 : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
             }`}
           >
-            {opt.label}
+            {t(opt.key)}
           </button>
         )
       })}
