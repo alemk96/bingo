@@ -26,13 +26,20 @@ export function AuthView({
   const [lastName, setLastName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    setSubmitting(true)
     setError(null)
+
+    if (mode === 'register' && password !== confirmPassword) {
+      setError(t('auth.passwordMismatch'))
+      return
+    }
+
+    setSubmitting(true)
 
     const endpoint =
       mode === 'login' ? '/api/auth/login' : '/api/auth/register'
@@ -208,6 +215,28 @@ export function AuthView({
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
             />
           </div>
+
+          {mode === 'register' && (
+            <div>
+              <label
+                htmlFor="auth-confirm-password"
+                className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+              >
+                {t('auth.confirmPassword')}
+              </label>
+              <input
+                id="auth-confirm-password"
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="••••••••"
+                autoComplete="new-password"
+                className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+          )}
 
           {error && (
             <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
