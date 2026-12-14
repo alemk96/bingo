@@ -104,6 +104,8 @@ function App() {
   const [activeCardId, setActiveCardId] = useState<string | null>(
     initialState.activeCardId,
   )
+  const [editingCardId, setEditingCardId] = useState<string | null>(null)
+  const [draftSlots, setDraftSlots] = useState<string[] | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -174,24 +176,40 @@ function App() {
   const handleGenerateGrid = (items: string[]) => {
     setGridItems(items)
     setMarked(EMPTY_MARKED())
-    setActiveCardId(null)
+    if (!editingCardId) {
+      setActiveCardId(null)
+    }
   }
 
-  const handleSaveCard = async (items: string[]): Promise<boolean> => {
+  const handleSaveCard = async (slots: string[]): Promise<boolean> => {
     try {
-      const res = await fetch('/api/cards', {
-        method: 'POST',
+      const targetId = editingCardId
+      const url = targetId
+        ? `/api/cards/${encodeURIComponent(targetId)}`
+        : '/api/cards'
+      const method = targetId ? 'PATCH' : 'POST'
+      const body = targetId
+        ? {
+            title: cardTitle.trim() || 'Bingo',
+            theme_id: themeId,
+            grid_items: slots,
+          }
+        : {
+            title: cardTitle.trim() || 'Bingo',
+            theme_id: themeId,
+            grid_items: slots,
+            marked_cells: activeCardId ? EMPTY_MARKED() : marked,
+          }
+
+      const res = await fetch(url, {
+        method,
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({
-          title: cardTitle.trim() || 'Bingo',
-          theme_id: themeId,
-          grid_items: items,
-          marked_cells: activeCardId ? EMPTY_MARKED() : marked,
-        }),
+        body: JSON.stringify(body),
       })
       if (!res.ok) return false
       const saved = (await res.json()) as SavedCardItem
+      setEditingCardId(saved.id)
       setActiveCardId(saved.id)
       return true
     } catch {
@@ -203,12 +221,36 @@ function App() {
     card: SavedCardItem,
     safeTheme: CardThemeId,
   ) => {
+    if (!card.is_complete) return
     setActiveCardId(card.id)
+    setEditingCardId(null)
     setCardTitle(card.title)
     setThemeId(safeTheme)
     setGridItems(card.grid_items)
     setMarked(card.marked_cells)
     setActiveTab('play')
+  }
+
+  const handleEditSavedCard = (
+    card: SavedCardItem,
+    safeTheme: CardThemeId,
+  ) => {
+    setEditingCardId(card.id)
+    setActiveCardId(card.id)
+    setCardTitle(card.title)
+    setThemeId(safeTheme)
+    setDraftSlots(card.grid_items)
+    setGridItems(card.is_complete ? card.grid_items : null)
+    setMarked(card.marked_cells)
+    setActiveTab('create')
+  }
+
+  const handleCancelEdit = () => {
+    setEditingCardId(null)
+    setDraftSlots(null)
+    setActiveCardId(null)
+    setGridItems(null)
+    setMarked(EMPTY_MARKED())
   }
 
   const handleToggleCell = (index: number) => {
@@ -322,10 +364,13 @@ function App() {
                     title={cardTitle}
                     themeId={themeId}
                     gridItems={gridItems}
+                    editingCardId={editingCardId}
+                    initialSlots={draftSlots}
                     onTitleChange={setCardTitle}
                     onThemeChange={setThemeId}
                     onGenerateGrid={handleGenerateGrid}
                     onSaveCard={handleSaveCard}
+                    onCancelEdit={handleCancelEdit}
                     onStartPlaying={() => setActiveTab('play')}
                   />
                 )}
@@ -346,6 +391,7 @@ function App() {
                   <SavedCardsPanel
                     activeCardId={activeCardId}
                     onPlayCard={handlePlaySavedCard}
+                    onEditCard={handleEditSavedCard}
                     onGoToCreate={() => setActiveTab('create')}
                   />
                 )}

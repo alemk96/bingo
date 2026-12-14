@@ -28,9 +28,16 @@ def _get_current_user(
     return user
 
 
+def _is_card_complete(grid_items: list[str]) -> bool:
+    return len(grid_items) == BINGO_CELL_COUNT and all(
+        bool(item.strip()) for item in grid_items
+    )
+
+
 def _to_card_public(
     card: SavedCard,
     is_owner: bool,
+    can_edit: bool,
     marked_cells: list[bool],
 ) -> SavedCardPublic:
     owner_name = (
@@ -44,7 +51,9 @@ def _to_card_public(
         theme_id=card.theme_id,
         grid_items=list(card.grid_items),
         marked_cells=list(marked_cells),
+        is_complete=_is_card_complete(card.grid_items),
         is_owner=is_owner,
+        can_edit=can_edit,
         owner_name=owner_name,
         shared_with_count=len(card.shares),
         created_at=card.created_at,
@@ -76,10 +85,10 @@ def list_cards(
 
     return CardsListResponse(
         owned=[
-            _to_card_public(c, True, c.marked_cells) for c in owned_cards
+            _to_card_public(c, True, True, c.marked_cells) for c in owned_cards
         ],
         shared_with_me=[
-            _to_card_public(s.card, False, s.marked_cells)
+            _to_card_public(s.card, False, s.can_edit, s.marked_cells)
             for s in shared_rows
             if s.card is not None
         ],
@@ -102,7 +111,7 @@ def create_card(
     db.add(card)
     db.commit()
     db.refresh(card)
-    return _to_card_public(card, True, card.marked_cells)
+    return _to_card_public(card, True, True, card.marked_cells)
 
 
 @router.patch("/{card_id}", response_model=SavedCardPublic)
@@ -125,11 +134,13 @@ def update_card(
             card.title = payload.title.strip() or "Bingo"
         if payload.theme_id is not None:
             card.theme_id = payload.theme_id
+        if payload.grid_items is not None:
+            card.grid_items = payload.grid_items
         if payload.marked_cells is not None:
             card.marked_cells = payload.marked_cells
         db.commit()
         db.refresh(card)
-        return _to_card_public(card, True, card.marked_cells)
+        return _to_card_public(card, True, True, card.marked_cells)
 
     share = db.scalar(
         select(CardShare).where(
@@ -140,12 +151,32 @@ def update_card(
     if not share:
         raise HTTPException(status_code=403, detail="Accesso negato.")
 
+    wants_card_edit = (
+        payload.title is not None
+        or payload.theme_id is not None
+        or payload.grid_items is not None
+    )
+    if wants_card_edit and not share.can_edit:
+        raise HTTPException(
+            status_code=403,
+            detail="Non hai il permesso di modificare questa scheda.",
+        )
+
+    if share.can_edit:
+        if payload.title is not None:
+            card.title = payload.title.strip() or "Bingo"
+        if payload.theme_id is not None:
+            card.theme_id = payload.theme_id
+        if payload.grid_items is not None:
+            card.grid_items = payload.grid_items
+
     if payload.marked_cells is not None:
         share.marked_cells = payload.marked_cells
-        db.commit()
-        db.refresh(share)
 
-    return _to_card_public(card, False, share.marked_cells)
+    db.commit()
+    db.refresh(card)
+    db.refresh(share)
+    return _to_card_public(card, False, share.can_edit, share.marked_cells)
 
 
 @router.delete("/{card_id}")
@@ -185,26 +216,26 @@ def share_card(
             status_code=403, detail="Solo l'autore può condividere la scheda."
         )
 
-    existing_recipients = {s.shared_with_id for s in card.shares}
-    target_ids = [
-        uid
-        for uid in dict.fromkeys(payload.user_ids)
-        if uid != user.id and uid not in existing_recipients
-    ]
+    existing_by_user = {s.shared_with_id: s for s in card.shares}
+    unique_ids = [uid for uid in dict.fromkeys(payload.user_ids) if uid != user.id]
 
-    if target_ids:
+    if unique_ids:
         valid_users = db.scalars(
-            select(User.id).where(User.id.in_(target_ids))
+            select(User.id).where(User.id.in_(unique_ids))
         ).all()
         for recipient_id in valid_users:
-            db.add(
-                CardShare(
-                    card_id=card.id,
-                    shared_by_id=user.id,
-                    shared_with_id=recipient_id,
-                    marked_cells=[False] * BINGO_CELL_COUNT,
+            if recipient_id in existing_by_user:
+                existing_by_user[recipient_id].can_edit = payload.can_edit
+            else:
+                db.add(
+                    CardShare(
+                        card_id=card.id,
+                        shared_by_id=user.id,
+                        shared_with_id=recipient_id,
+                        can_edit=payload.can_edit,
+                        marked_cells=[False] * BINGO_CELL_COUNT,
+                    )
                 )
-            )
         db.commit()
         db.refresh(card)
 

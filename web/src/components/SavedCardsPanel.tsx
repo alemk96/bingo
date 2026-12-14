@@ -9,7 +9,9 @@ export interface SavedCardItem {
   theme_id: string
   grid_items: string[]
   marked_cells: boolean[]
+  is_complete: boolean
   is_owner: boolean
+  can_edit: boolean
   owner_name: string
   shared_with_count: number
   created_at: string
@@ -24,12 +26,14 @@ interface CardsResponse {
 interface SavedCardsPanelProps {
   activeCardId: string | null
   onPlayCard: (card: SavedCardItem, themeId: CardThemeId) => void
+  onEditCard: (card: SavedCardItem, themeId: CardThemeId) => void
   onGoToCreate: () => void
 }
 
 export function SavedCardsPanel({
   activeCardId,
   onPlayCard,
+  onEditCard,
   onGoToCreate,
 }: SavedCardsPanelProps) {
   const { t } = useTranslation()
@@ -40,6 +44,7 @@ export function SavedCardsPanel({
 
   const [sharingCardId, setSharingCardId] = useState<string | null>(null)
   const [selectedUsers, setSelectedUsers] = useState<UserSuggestion[]>([])
+  const [canEditShare, setCanEditShare] = useState(false)
   const [sharing, setSharing] = useState(false)
   const [shareMessage, setShareMessage] = useState<string | null>(null)
 
@@ -92,6 +97,7 @@ export function SavedCardsPanel({
           credentials: 'include',
           body: JSON.stringify({
             user_ids: selectedUsers.map((u) => u.id),
+            can_edit: canEditShare,
           }),
         },
       )
@@ -107,6 +113,7 @@ export function SavedCardsPanel({
         ),
       )
       setSelectedUsers([])
+      setCanEditShare(false)
       setSharingCardId(null)
       setShareMessage(t('cards.shareSuccess'))
       setTimeout(() => setShareMessage(null), 3000)
@@ -171,6 +178,9 @@ export function SavedCardsPanel({
         ) : (
           <div className="flex flex-col gap-3">
             {owned.map((card) => {
+              const filledCount = card.grid_items.filter((s) =>
+                Boolean(s.trim()),
+              ).length
               const markedCount = card.marked_cells.filter(Boolean).length
               const isSharing = sharingCardId === card.id
               const safeTheme: CardThemeId = isValidThemeId(card.theme_id)
@@ -188,9 +198,16 @@ export function SavedCardsPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <h3 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {card.title}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {card.title}
+                        </h3>
+                        {!card.is_complete && (
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            {t('cards.draftBadge', { count: filledCount })}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400">
                         {t('cards.markedSummary', {
                           count: markedCount,
@@ -205,16 +222,30 @@ export function SavedCardsPanel({
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
+                        disabled={!card.is_complete}
+                        title={
+                          card.is_complete
+                            ? undefined
+                            : t('cards.incompletePlayHint')
+                        }
                         onClick={() => onPlayCard(card, safeTheme)}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {t('cards.play')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEditCard(card, safeTheme)}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {t('cards.edit')}
                       </button>
                       <button
                         type="button"
                         onClick={() => {
                           setSharingCardId(isSharing ? null : card.id)
                           setSelectedUsers([])
+                          setCanEditShare(false)
                         }}
                         className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                       >
@@ -239,6 +270,17 @@ export function SavedCardsPanel({
                         selectedUsers={selectedUsers}
                         onChange={setSelectedUsers}
                       />
+
+                      <label className="mt-2.5 flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={canEditShare}
+                          onChange={(e) => setCanEditShare(e.target.checked)}
+                          className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>{t('cards.allowEditLabel')}</span>
+                      </label>
+
                       <div className="mt-2.5 flex justify-end gap-2">
                         <button
                           type="button"
@@ -279,6 +321,9 @@ export function SavedCardsPanel({
         ) : (
           <div className="flex flex-col gap-3">
             {sharedWithMe.map((card) => {
+              const filledCount = card.grid_items.filter((s) =>
+                Boolean(s.trim()),
+              ).length
               const markedCount = card.marked_cells.filter(Boolean).length
               const safeTheme: CardThemeId = isValidThemeId(card.theme_id)
                 ? card.theme_id
@@ -294,22 +339,51 @@ export function SavedCardsPanel({
                   }`}
                 >
                   <div className="min-w-0">
-                    <h3 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {card.title}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {card.title}
+                      </h3>
+                      {!card.is_complete && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                          {t('cards.draftBadge', { count: filledCount })}
+                        </span>
+                      )}
+                      {card.can_edit && (
+                        <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          {t('cards.canEditBadge')}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       {t('cards.fromOwner')}{' '}
                       <strong>{card.owner_name}</strong> · {markedCount}/25
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => onPlayCard(card, safeTheme)}
-                    className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                  >
-                    {t('cards.play')}
-                  </button>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!card.is_complete}
+                      title={
+                        card.is_complete
+                          ? undefined
+                          : t('cards.incompletePlayHint')
+                      }
+                      onClick={() => onPlayCard(card, safeTheme)}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      {t('cards.play')}
+                    </button>
+                    {card.can_edit && (
+                      <button
+                        type="button"
+                        onClick={() => onEditCard(card, safeTheme)}
+                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      >
+                        {t('cards.edit')}
+                      </button>
+                    )}
+                  </div>
                 </div>
               )
             })}

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   fillBulkTextWithHolidayPhrases,
@@ -22,10 +22,13 @@ interface CardCreatorProps {
   title: string
   themeId: CardThemeId
   gridItems: string[] | null
+  editingCardId: string | null
+  initialSlots: string[] | null
   onTitleChange: (title: string) => void
   onThemeChange: (themeId: CardThemeId) => void
   onGenerateGrid: (items: string[]) => void
-  onSaveCard: (items: string[]) => Promise<boolean>
+  onSaveCard: (slots: string[]) => Promise<boolean>
+  onCancelEdit: () => void
   onStartPlaying: () => void
 }
 
@@ -35,10 +38,13 @@ export function CardCreator({
   title,
   themeId,
   gridItems,
+  editingCardId,
+  initialSlots,
   onTitleChange,
   onThemeChange,
   onGenerateGrid,
   onSaveCard,
+  onCancelEdit,
   onStartPlaying,
 }: CardCreatorProps) {
   const { t, i18n } = useTranslation()
@@ -50,18 +56,42 @@ export function CardCreator({
   const [saving, setSaving] = useState(false)
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!initialSlots) return
+    const padded = Array.from(
+      { length: BINGO_CELL_COUNT },
+      (_, i) => initialSlots[i] ?? '',
+    )
+    setFields(padded)
+    const nonEmpty = padded.map((s) => s.trim()).filter(Boolean)
+    setBulkText(nonEmpty.join('\n'))
+    setSaveFeedback(null)
+  }, [initialSlots, editingCardId])
+
   const theme = useMemo(() => getCardTheme(themeId), [themeId])
 
-  const parsedItems = useMemo(() => {
+  const currentSlots = useMemo(() => {
     if (mode === 'bulk') {
-      return parseBulkItems(bulkText)
+      const lines = parseBulkItems(bulkText)
+      return Array.from({ length: BINGO_CELL_COUNT }, (_, i) => lines[i] ?? '')
     }
-    return fields.map((f) => f.trim()).filter((f) => f.length > 0)
+    return fields.map((f) => f.trim())
   }, [mode, bulkText, fields])
 
+  const parsedItems = useMemo(
+    () => currentSlots.filter((s) => s.length > 0),
+    [currentSlots],
+  )
+
+  const rawBulkCount = useMemo(
+    () => (mode === 'bulk' ? parseBulkItems(bulkText).length : parsedItems.length),
+    [mode, bulkText, parsedItems],
+  )
+
   const duplicates = useMemo(() => findDuplicates(parsedItems), [parsedItems])
-  const count = parsedItems.length
+  const count = rawBulkCount
   const isExactCount = count === BINGO_CELL_COUNT
+  const canSave = count <= BINGO_CELL_COUNT && !saving
 
   const handleModeChange = (nextMode: InputMode) => {
     if (nextMode === mode) return
@@ -90,6 +120,7 @@ export function CardCreator({
   const handleClear = () => {
     setBulkText('')
     setFields(EMPTY_FIELDS())
+    setSaveFeedback(null)
   }
 
   const handleFillEmpty = () => {
@@ -114,8 +145,41 @@ export function CardCreator({
     }
   }
 
+  const handleSave = async (slotsToSave: string[]) => {
+    if (!canSave) return
+    setSaving(true)
+    setSaveFeedback(null)
+    const ok = await onSaveCard(slotsToSave)
+    setSaving(false)
+    setSaveFeedback(ok ? t('creator.saveSuccess') : t('creator.saveError'))
+  }
+
+  const saveLabel = saving
+    ? t('creator.saving')
+    : editingCardId
+      ? t('creator.updateCard')
+      : isExactCount
+        ? t('creator.saveToProfile')
+        : t('creator.saveDraft')
+
   return (
     <div className="flex flex-col gap-5">
+      {editingCardId && (
+        <div className="no-print flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2 text-xs font-medium text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200">
+          <span>{t('creator.editingBanner')}</span>
+          <button
+            type="button"
+            onClick={() => {
+              handleClear()
+              onCancelEdit()
+            }}
+            className="shrink-0 rounded-lg bg-white px-2.5 py-1 font-semibold text-indigo-700 shadow-2xs hover:bg-indigo-50 dark:bg-slate-800 dark:text-indigo-300"
+          >
+            {t('creator.cancelEdit')}
+          </button>
+        </div>
+      )}
+
       <div className="no-print grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
           <label
@@ -268,6 +332,12 @@ export function CardCreator({
         )}
       </div>
 
+      {count > 0 && count < BINGO_CELL_COUNT && (
+        <p className="no-print rounded-xl bg-slate-100 px-3.5 py-2.5 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+          {t('creator.incompleteNotice', { count })}
+        </p>
+      )}
+
       {count > BINGO_CELL_COUNT && (
         <p className="no-print rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
           {t('creator.tooManyItems', {
@@ -289,17 +359,30 @@ export function CardCreator({
           type="button"
           onClick={handleGenerate}
           disabled={!isExactCount}
-          className="inline-flex flex-1 items-center justify-center rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+          className="inline-flex flex-1 items-center justify-center rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-600"
         >
           {t('creator.generateBtn')}
         </button>
 
-        {gridItems && (
+        <button
+          type="button"
+          disabled={!canSave}
+          onClick={() =>
+            handleSave(
+              gridItems && isExactCount ? gridItems : currentSlots,
+            )
+          }
+          className="inline-flex items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300"
+        >
+          {saveLabel}
+        </button>
+
+        {gridItems && isExactCount && (
           <>
             <button
               type="button"
               onClick={handleReshuffle}
-              className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               {t('creator.reshuffleBtn')}
             </button>
@@ -314,7 +397,13 @@ export function CardCreator({
         )}
       </div>
 
-      {gridItems && (
+      {saveFeedback && (
+        <p className="no-print text-center text-xs font-medium text-emerald-700 dark:text-emerald-400">
+          {saveFeedback}
+        </p>
+      )}
+
+      {gridItems && isExactCount && (
         <div className="flex flex-col gap-3">
           <div
             className={`print-card-container rounded-2xl border p-3 sm:p-4 ${theme.cardBorder} ${theme.cardBg}`}
@@ -350,7 +439,7 @@ export function CardCreator({
             <button
               type="button"
               onClick={() => downloadCardAsPng(title, gridItems, theme)}
-              className="inline-flex flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+              className="inline-flex flex-1 items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
             >
               {t('creator.downloadPng')}
             </button>
@@ -361,28 +450,7 @@ export function CardCreator({
             >
               {t('creator.printPdf')}
             </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={async () => {
-                setSaving(true)
-                setSaveFeedback(null)
-                const ok = await onSaveCard(gridItems)
-                setSaving(false)
-                setSaveFeedback(
-                  ok ? t('creator.saveSuccess') : t('creator.saveError'),
-                )
-              }}
-              className="inline-flex flex-1 items-center justify-center rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
-            >
-              {saving ? t('creator.saving') : t('creator.saveToProfile')}
-            </button>
           </div>
-          {saveFeedback && (
-            <p className="no-print text-center text-xs font-medium text-emerald-700 dark:text-emerald-400">
-              {saveFeedback}
-            </p>
-          )}
         </div>
       )}
     </div>

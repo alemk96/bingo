@@ -74,6 +74,7 @@ class CardShare(Base):
     shared_with_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
+    can_edit: Mapped[bool] = mapped_column(Boolean, default=False)
     marked_cells: Mapped[list[bool]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow

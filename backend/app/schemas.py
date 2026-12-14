@@ -130,6 +130,14 @@ class UserSearchResult(BaseModel):
     email: str
 
 
+def _normalize_25_slots(items: list[str]) -> list[str]:
+    if len(items) != BINGO_CELL_COUNT:
+        raise ValueError(
+            f"La scheda deve avere esattamente {BINGO_CELL_COUNT} slot."
+        )
+    return [item.strip() for item in items]
+
+
 class SavedCardCreateRequest(BaseModel):
     title: str = Field(default="Bingo", max_length=80)
     theme_id: str = Field(default="indigo", max_length=24)
@@ -147,7 +155,7 @@ class SavedCardCreateRequest(BaseModel):
     @field_validator("grid_items")
     @classmethod
     def validate_grid_items(cls, items: list[str]) -> list[str]:
-        return _validate_25_items(items)
+        return _normalize_25_slots(items)
 
     @field_validator("marked_cells")
     @classmethod
@@ -164,7 +172,15 @@ class SavedCardCreateRequest(BaseModel):
 class SavedCardUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=80)
     theme_id: str | None = Field(default=None, max_length=24)
+    grid_items: list[str] | None = None
     marked_cells: list[bool] | None = None
+
+    @field_validator("grid_items")
+    @classmethod
+    def validate_grid_items(cls, items: list[str] | None) -> list[str] | None:
+        if items is None:
+            return None
+        return _normalize_25_slots(items)
 
     @field_validator("marked_cells")
     @classmethod
@@ -184,7 +200,9 @@ class SavedCardPublic(BaseModel):
     theme_id: str
     grid_items: list[str]
     marked_cells: list[bool]
+    is_complete: bool
     is_owner: bool
+    can_edit: bool
     owner_name: str
     shared_with_count: int
     created_at: datetime
@@ -198,3 +216,4 @@ class CardsListResponse(BaseModel):
 
 class CardShareRequest(BaseModel):
     user_ids: list[str] = Field(min_length=1)
+    can_edit: bool = False

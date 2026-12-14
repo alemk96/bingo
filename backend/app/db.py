@@ -1,6 +1,6 @@
 from collections.abc import Generator
 
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.config import settings
@@ -36,10 +36,30 @@ class Base(DeclarativeBase):
 
 
 def init_db() -> None:
-    """Crea le tabelle se non esistono (debug/sviluppo rapido)."""
+    """Crea le tabelle se non esistono e applica migrazioni leggere."""
     from app import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+
+    # Migrazione leggera per aggiungere card_shares.can_edit su DB esistenti
+    with engine.begin() as conn:
+        if engine.dialect.name == "sqlite":
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(card_shares)"))
+            }
+            if "can_edit" not in cols:
+                conn.execute(
+                    text(
+                        "ALTER TABLE card_shares ADD COLUMN can_edit BOOLEAN NOT NULL DEFAULT 0"
+                    )
+                )
+        else:
+            conn.execute(
+                text(
+                    "ALTER TABLE card_shares ADD COLUMN IF NOT EXISTS can_edit BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )
 
 
 def get_db() -> Generator[Session, None, None]:
