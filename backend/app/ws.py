@@ -23,13 +23,13 @@ WINNING_LINES: tuple[tuple[int, ...], ...] = (
 )
 
 
-def evaluate_bingo(marked: list[bool]) -> tuple[bool, bool]:
-    """Restituisce (has_line_or_bingo, is_full_card)."""
+def evaluate_bingo(marked: list[bool]) -> tuple[bool, bool, int]:
+    """Restituisce (has_line_or_bingo, is_full_card, line_count)."""
     if len(marked) != BINGO_CELL_COUNT:
-        return False, False
-    has_line = any(all(marked[i] for i in line) for line in WINNING_LINES)
+        return False, False, 0
+    line_count = sum(1 for line in WINNING_LINES if all(marked[i] for i in line))
     is_full = all(marked)
-    return has_line, is_full
+    return line_count > 0, is_full, line_count
 
 
 class ConnectionManager:

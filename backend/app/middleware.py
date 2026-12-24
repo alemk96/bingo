@@ -23,8 +23,16 @@ _PUBLIC_PATHS = {
 }
 
 
-def sign_session_payload(session_id: str, user_id: str | None = None) -> str:
-    return _serializer.dumps({"sid": session_id, "uid": user_id})
+def sign_session_payload(
+    session_id: str, user_id: str | None = None, iat: int | None = None
+) -> str:
+    return _serializer.dumps(
+        {
+            "sid": session_id,
+            "uid": user_id,
+            "iat": iat if iat is not None else int(time.time()),
+        }
+    )
 
 
 def verify_session_payload(token: str | None) -> tuple[str | None, str | None]:
@@ -33,6 +41,10 @@ def verify_session_payload(token: str | None) -> tuple[str | None, str | None]:
     try:
         value = _serializer.loads(token)
         if isinstance(value, dict):
+            iat = value.get("iat")
+            max_idle_seconds = settings.session_inactivity_days * 86400
+            if isinstance(iat, (int, float)) and (time.time() - iat) > max_idle_seconds:
+                return None, None
             sid = value.get("sid")
             uid = value.get("uid")
             return (
@@ -60,7 +72,7 @@ def set_session_cookie(
         httponly=True,
         samesite="lax",
         secure=settings.environment == "production",
-        max_age=60 * 60 * 24 * 7,
+        max_age=settings.session_inactivity_days * 86400,
     )
 
 
@@ -69,6 +81,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
     Gestisce automaticamente la sessione e l'autenticazione tramite cookie
     HttpOnly firmato (o header X-Player-Session), popolando `request.state.session_id`
     e `request.state.user_id` e bloccando con 401 le rotte protette.
+    La sessione scade dopo 3 giorni di inattività (finestra scorrevole).
     """
 
     async def dispatch(self, request: Request, call_next):
@@ -77,8 +90,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
         ) or request.headers.get("X-Player-Session")
 
         session_id, user_id = verify_session_payload(raw_token)
-        is_new = session_id is None
-        if is_new:
+        if session_id is None:
             session_id = uuid4().hex
 
         request.state.session_id = session_id
@@ -95,15 +107,14 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 status_code=401,
                 content={"detail": "Autenticazione richiesta."},
             )
-            if is_new:
-                set_session_cookie(response, session_id, None)
+            set_session_cookie(response, session_id, None)
             return response
 
         response = await call_next(request)
 
-        if is_new and settings.session_cookie_name not in response.headers.get(
-            "set-cookie", ""
-        ):
+        # Aggiorna il timestamp di inattività (sliding window 3 giorni) se il router
+        # non ha già impostato il cookie (es. login/logout/register)
+        if settings.session_cookie_name not in response.headers.get("set-cookie", ""):
             set_session_cookie(response, session_id, user_id)
         return response
 

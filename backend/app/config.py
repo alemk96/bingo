@@ -19,7 +19,8 @@ class Settings(BaseSettings):
         "http://127.0.0.1:5173",
     ]
     rate_limit_per_minute: int = 120
-    lobby_ttl_hours: int = 48
+    lobby_ttl_hours: int = 72
+    session_inactivity_days: int = 3
 
     model_config = SettingsConfigDict(
         env_file=".env",

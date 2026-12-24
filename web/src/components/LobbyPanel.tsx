@@ -95,6 +95,8 @@ export function LobbyPanel({
   const [loadingActive, setLoadingActive] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
+  const tRef = useRef(t)
+  tRef.current = t
 
   const loadActiveLobbies = useCallback(async () => {
     setLoadingActive(true)
@@ -185,59 +187,84 @@ export function LobbyPanel({
   useEffect(() => {
     if (!activeLobby || !myPlayer) return
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}/api/lobbies/${encodeURIComponent(
-      activeLobby.code,
-    )}/ws`
-    const ws = new WebSocket(wsUrl)
-    wsRef.current = ws
+    let disposed = false
+    let reconnectTimer: number | undefined
 
-    ws.onopen = () => setWsConnected(true)
-    ws.onclose = () => setWsConnected(false)
-    ws.onerror = () => setWsConnected(false)
+    const connect = () => {
+      if (disposed) return
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const wsUrl = `${protocol}//${window.location.host}/api/lobbies/${encodeURIComponent(
+        activeLobby.code,
+      )}/ws`
+      const ws = new WebSocket(wsUrl)
+      wsRef.current = ws
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data)
-        if (msg.type === 'players_update' && Array.isArray(msg.players)) {
-          setPlayers(msg.players as PlayerPublic[])
-        } else if (msg.type === 'bingo_achieved') {
-          setBingoAlert({
-            playerId: String(msg.player_id ?? ''),
-            nickname: String(msg.nickname ?? 'Player'),
-            isFullCard: Boolean(msg.is_full_card),
-          })
-        } else if (msg.type === 'lobby_event') {
-          const who = String(msg.nickname ?? 'Player')
-          setActivityNotice(
-            msg.action === 'left'
-              ? t('lobby.playerLeft', { name: who })
-              : t('lobby.playerJoined', { name: who }),
-          )
-        } else if (msg.type === 'lobby_closed') {
-          const reason = String(msg.reason ?? t('lobby.lobbyClosedDefault'))
-          ws.close()
-          setActiveLobby(null)
-          setMyPlayer(null)
-          setGridItems(null)
-          setMarked([])
-          setPlayers([])
-          setBingoAlert(null)
-          setActivityNotice(null)
-          setFoundLobby(null)
-          setJoinError(reason)
+      ws.onopen = () => {
+        if (!disposed) setWsConnected(true)
+      }
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null
+        if (!disposed) {
+          setWsConnected(false)
+          reconnectTimer = window.setTimeout(connect, 2000)
         }
-      } catch {
-        // Ignore malformed messages
+      }
+
+      ws.onerror = () => {
+        if (!disposed) setWsConnected(false)
+      }
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data)
+          if (msg.type === 'players_update' && Array.isArray(msg.players)) {
+            setPlayers(msg.players as PlayerPublic[])
+          } else if (msg.type === 'bingo_achieved') {
+            setBingoAlert({
+              playerId: String(msg.player_id ?? ''),
+              nickname: String(msg.nickname ?? 'Player'),
+              isFullCard: Boolean(msg.is_full_card),
+            })
+          } else if (msg.type === 'lobby_event') {
+            const who = String(msg.nickname ?? 'Player')
+            setActivityNotice(
+              msg.action === 'left'
+                ? tRef.current('lobby.playerLeft', { name: who })
+                : tRef.current('lobby.playerJoined', { name: who }),
+            )
+          } else if (msg.type === 'lobby_closed') {
+            disposed = true
+            const reason = String(
+              msg.reason ?? tRef.current('lobby.lobbyClosedDefault'),
+            )
+            ws.close()
+            setActiveLobby(null)
+            setMyPlayer(null)
+            setGridItems(null)
+            setMarked([])
+            setPlayers([])
+            setBingoAlert(null)
+            setActivityNotice(null)
+            setFoundLobby(null)
+            setJoinError(reason)
+          }
+        } catch {
+          // Ignore malformed messages
+        }
       }
     }
 
+    connect()
+
     return () => {
-      ws.close()
+      disposed = true
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      wsRef.current?.close()
       wsRef.current = null
       setWsConnected(false)
     }
-  }, [activeLobby, myPlayer, t])
+  }, [activeLobby?.code, myPlayer?.id])
 
   const handleCopy = async (text: string, label: string) => {
     try {
@@ -381,6 +408,16 @@ export function LobbyPanel({
     })
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'toggle_cell', index }))
+    } else if (activeLobby) {
+      void fetch(
+        `/api/lobbies/${encodeURIComponent(activeLobby.code)}/toggle`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ index }),
+        },
+      )
     }
   }
 
@@ -388,6 +425,14 @@ export function LobbyPanel({
     setMarked(Array.from({ length: BINGO_CELL_COUNT }, () => false))
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'reset_marks' }))
+    } else if (activeLobby) {
+      void fetch(
+        `/api/lobbies/${encodeURIComponent(activeLobby.code)}/reset`,
+        {
+          method: 'POST',
+          credentials: 'include',
+        },
+      )
     }
   }
 

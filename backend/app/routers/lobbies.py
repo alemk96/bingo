@@ -334,6 +334,76 @@ async def leave_lobby(
     return {"status": "ok", "lobby_deleted": False}
 
 
+def _load_lobby_players(db: Session, lobby_id: str) -> list[Player]:
+    return list(
+        db.scalars(
+            select(Player)
+            .where(Player.lobby_id == lobby_id)
+            .order_by(Player.joined_at.asc())
+        ).all()
+    )
+
+
+async def _broadcast_players_update(db: Session, lobby: Lobby) -> None:
+    players = _load_lobby_players(db, lobby.id)
+    await manager.broadcast(
+        lobby.code,
+        {
+            "type": "players_update",
+            "players": [
+                _to_player_public(p).model_dump(mode="json") for p in players
+            ],
+        },
+    )
+
+
+async def _apply_toggle_cell(
+    db: Session, lobby: Lobby, player: Player, idx: int
+) -> list[bool]:
+    prev_marked = list(player.marked_cells)
+    was_bingo, was_full, prev_lines = evaluate_bingo(prev_marked)
+
+    marked = list(prev_marked)
+    marked[idx] = not marked[idx]
+    now_bingo, is_full, now_lines = evaluate_bingo(marked)
+
+    player.marked_cells = marked
+    player.has_bingo = now_bingo
+    lobby.expires_at = datetime.now(timezone.utc) + timedelta(
+        hours=settings.lobby_ttl_hours
+    )
+    db.commit()
+
+    await _broadcast_players_update(db, lobby)
+
+    achieved_new = (
+        (not was_bingo and now_bingo)
+        or (not was_full and is_full)
+        or (now_lines > prev_lines)
+    )
+    if achieved_new:
+        await manager.broadcast(
+            lobby.code,
+            {
+                "type": "bingo_achieved",
+                "player_id": player.id,
+                "nickname": player.nickname,
+                "is_full_card": is_full,
+            },
+        )
+    return marked
+
+
+async def _apply_reset_marks(db: Session, lobby: Lobby, player: Player) -> None:
+    player.marked_cells = [False] * BINGO_CELL_COUNT
+    player.has_bingo = False
+    lobby.expires_at = datetime.now(timezone.utc) + timedelta(
+        hours=settings.lobby_ttl_hours
+    )
+    db.commit()
+    await _broadcast_players_update(db, lobby)
+
+
 @router.websocket("/{code}/ws")
 async def lobby_websocket(websocket: WebSocket, code: str):
     raw_token = websocket.cookies.get(
@@ -363,11 +433,21 @@ async def lobby_websocket(websocket: WebSocket, code: str):
             return
 
         player_id = player.id
-        player_nickname = player.nickname
+        initial_players = [
+            _to_player_public(p).model_dump(mode="json")
+            for p in _load_lobby_players(db, lobby.id)
+        ]
     finally:
         db.close()
 
     await manager.connect(normalized_code, player_id, websocket)
+    try:
+        await websocket.send_json(
+            {"type": "players_update", "players": initial_players}
+        )
+    except Exception:
+        manager.disconnect(normalized_code, player_id)
+        return
 
     try:
         while True:
@@ -385,58 +465,66 @@ async def lobby_websocket(websocket: WebSocket, code: str):
                     idx = data.get("index")
                     if not isinstance(idx, int) or not (0 <= idx < BINGO_CELL_COUNT):
                         continue
-
-                    marked = list(player.marked_cells)
-                    marked[idx] = not marked[idx]
-                    was_bingo = player.has_bingo
-                    now_bingo, is_full = evaluate_bingo(marked)
-
-                    player.marked_cells = marked
-                    player.has_bingo = now_bingo
-                    db.commit()
-                    db.refresh(lobby)
-
-                    await manager.broadcast(
-                        normalized_code,
-                        {
-                            "type": "players_update",
-                            "players": [
-                                _to_player_public(p).model_dump(mode="json")
-                                for p in lobby.players
-                            ],
-                        },
-                    )
-
-                    if not was_bingo and now_bingo:
-                        await manager.broadcast(
-                            normalized_code,
-                            {
-                                "type": "bingo_achieved",
-                                "player_id": player_id,
-                                "nickname": player_nickname,
-                                "is_full_card": is_full,
-                            },
-                        )
+                    await _apply_toggle_cell(db, lobby, player, idx)
 
                 elif msg_type == "reset_marks":
-                    player.marked_cells = [False] * BINGO_CELL_COUNT
-                    player.has_bingo = False
-                    db.commit()
-                    db.refresh(lobby)
-
-                    await manager.broadcast(
-                        normalized_code,
-                        {
-                            "type": "players_update",
-                            "players": [
-                                _to_player_public(p).model_dump(mode="json")
-                                for p in lobby.players
-                            ],
-                        },
-                    )
+                    await _apply_reset_marks(db, lobby, player)
             finally:
                 db.close()
     except WebSocketDisconnect:
         pass
     finally:
         manager.disconnect(normalized_code, player_id)
+
+
+@router.post("/{code}/toggle")
+async def toggle_cell_http(
+    code: str,
+    payload: dict,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    idx = payload.get("index")
+    if not isinstance(idx, int) or not (0 <= idx < BINGO_CELL_COUNT):
+        raise HTTPException(status_code=422, detail="Indice casella non valido.")
+
+    lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
+    player = db.scalar(
+        select(Player).where(Player.lobby_id == lobby.id, player_cond)
+    )
+    if not player:
+        raise HTTPException(status_code=403, detail="Non sei in questa lobby.")
+
+    marked = await _apply_toggle_cell(db, lobby, player, idx)
+    return {"marked_cells": marked}
+
+
+@router.post("/{code}/reset")
+async def reset_marks_http(
+    code: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
+    player = db.scalar(
+        select(Player).where(Player.lobby_id == lobby.id, player_cond)
+    )
+    if not player:
+        raise HTTPException(status_code=403, detail="Non sei in questa lobby.")
+
+    await _apply_reset_marks(db, lobby, player)
+    return {"status": "ok"}

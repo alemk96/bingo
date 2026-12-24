@@ -45,7 +45,8 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-change-this-to-a-long-random-secret}
       CORS_ORIGINS: ${CORS_ORIGINS:-["https://bingo.example.com"]}
       RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
-      LOBBY_TTL_HOURS: ${LOBBY_TTL_HOURS:-48}
+      LOBBY_TTL_HOURS: ${LOBBY_TTL_HOURS:-72}
+      SESSION_INACTIVITY_DAYS: ${SESSION_INACTIVITY_DAYS:-3}
 
   web:
     image: ghcr.io/${GITHUB_REPOSITORY:-alemk96/bingo}-web:${IMAGE_TAG:-latest}
