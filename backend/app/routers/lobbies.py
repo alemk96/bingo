@@ -3,8 +3,8 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session, joinedload
 
 from app.config import settings
 from app.db import SessionLocal, get_db
@@ -51,7 +51,26 @@ def _get_active_lobby_or_404(db: Session, code: str) -> Lobby:
     return lobby
 
 
-def _to_lobby_response(lobby: Lobby, session_id: str) -> LobbyResponse:
+def _is_lobby_host(lobby: Lobby, session_id: str, user_id: str | None) -> bool:
+    if user_id and lobby.host_user_id:
+        return lobby.host_user_id == user_id
+    return lobby.host_session_id == session_id
+
+
+def _is_player_match(
+    player: Player, session_id: str, user_id: str | None
+) -> bool:
+    if user_id and player.user_id:
+        return player.user_id == user_id
+    return player.session_id == session_id
+
+
+def _to_lobby_response(
+    lobby: Lobby, session_id: str, user_id: str | None = None
+) -> LobbyResponse:
+    is_joined = any(
+        _is_player_match(p, session_id, user_id) for p in lobby.players
+    )
     return LobbyResponse(
         id=lobby.id,
         code=lobby.code,
@@ -59,7 +78,8 @@ def _to_lobby_response(lobby: Lobby, session_id: str) -> LobbyResponse:
         status=lobby.status,
         shared_items_count=len(lobby.shared_items),
         player_count=len(lobby.players),
-        is_host=lobby.host_session_id == session_id,
+        is_host=_is_lobby_host(lobby, session_id, user_id),
+        is_joined=is_joined,
         created_at=lobby.created_at,
         expires_at=lobby.expires_at,
     )
@@ -77,16 +97,51 @@ def _to_player_public(player: Player) -> PlayerPublic:
 
 
 def _build_join_response(
-    lobby: Lobby, player: Player, session_id: str
+    lobby: Lobby, player: Player, session_id: str, user_id: str | None = None
 ) -> LobbyJoinResponse:
     players = [_to_player_public(p) for p in lobby.players]
     return LobbyJoinResponse(
-        lobby=_to_lobby_response(lobby, session_id),
+        lobby=_to_lobby_response(lobby, session_id, user_id),
         player=_to_player_public(player),
         grid_items=list(player.grid_items),
         marked_cells=list(player.marked_cells),
         players=players,
     )
+
+
+@router.get("/active", response_model=list[LobbyResponse])
+def list_active_lobbies(
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
+
+    host_cond = (
+        or_(Lobby.host_user_id == user_id, Lobby.host_session_id == session_id)
+        if user_id
+        else Lobby.host_session_id == session_id
+    )
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
+
+    player_lobby_ids = select(Player.lobby_id).where(player_cond)
+
+    lobbies = db.scalars(
+        select(Lobby)
+        .options(joinedload(Lobby.players))
+        .where(
+            Lobby.expires_at > now,
+            or_(host_cond, Lobby.id.in_(player_lobby_ids)),
+        )
+        .order_by(Lobby.created_at.desc())
+    ).unique().all()
+
+    return [_to_lobby_response(l, session_id, user_id) for l in lobbies]
 
 
 @router.post("", response_model=LobbyResponse, status_code=201)
@@ -96,19 +151,21 @@ def create_lobby(
     db: Session = Depends(get_db),
 ):
     now = datetime.now(timezone.utc)
+    user_id = getattr(request.state, "user_id", None)
     lobby = Lobby(
         code=_generate_unique_code(db),
         title=payload.title,
         shared_items=payload.shared_items,
         status="waiting",
         host_session_id=request.state.session_id,
+        host_user_id=user_id,
         created_at=now,
         expires_at=now + timedelta(hours=settings.lobby_ttl_hours),
     )
     db.add(lobby)
     db.commit()
     db.refresh(lobby)
-    return _to_lobby_response(lobby, request.state.session_id)
+    return _to_lobby_response(lobby, request.state.session_id, user_id)
 
 
 @router.get("/{code}", response_model=LobbyResponse)
@@ -118,7 +175,8 @@ def get_lobby(
     db: Session = Depends(get_db),
 ):
     lobby = _get_active_lobby_or_404(db, code)
-    return _to_lobby_response(lobby, request.state.session_id)
+    user_id = getattr(request.state, "user_id", None)
+    return _to_lobby_response(lobby, request.state.session_id, user_id)
 
 
 @router.get("/{code}/me", response_model=LobbyJoinResponse)
@@ -128,17 +186,21 @@ def get_my_lobby_session(
     db: Session = Depends(get_db),
 ):
     lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
     player = db.scalar(
-        select(Player).where(
-            Player.lobby_id == lobby.id,
-            Player.session_id == request.state.session_id,
-        )
+        select(Player).where(Player.lobby_id == lobby.id, player_cond)
     )
     if not player:
         raise HTTPException(
             status_code=404, detail="Non sei ancora entrato in questa lobby."
         )
-    return _build_join_response(lobby, player, request.state.session_id)
+    return _build_join_response(lobby, player, session_id, user_id)
 
 
 @router.post("/{code}/join", response_model=LobbyJoinResponse)
@@ -150,15 +212,18 @@ async def join_lobby(
 ):
     lobby = _get_active_lobby_or_404(db, code)
     session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
 
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
     existing = db.scalar(
-        select(Player).where(
-            Player.lobby_id == lobby.id,
-            Player.session_id == session_id,
-        )
+        select(Player).where(Player.lobby_id == lobby.id, player_cond)
     )
     if existing:
-        return _build_join_response(lobby, existing, session_id)
+        return _build_join_response(lobby, existing, session_id, user_id)
 
     source_items = (
         list(lobby.shared_items)
@@ -170,6 +235,7 @@ async def join_lobby(
     player = Player(
         lobby_id=lobby.id,
         session_id=session_id,
+        user_id=user_id,
         nickname=payload.nickname,
         use_shared_items=payload.use_shared_items,
         grid_items=shuffled_grid,
@@ -199,7 +265,7 @@ async def join_lobby(
             "nickname": player.nickname,
         },
     )
-    return _build_join_response(lobby, player, session_id)
+    return _build_join_response(lobby, player, session_id, user_id)
 
 
 @router.post("/{code}/leave")
@@ -210,17 +276,20 @@ async def leave_lobby(
 ):
     lobby = _get_active_lobby_or_404(db, code)
     session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
 
+    player_cond = (
+        or_(Player.user_id == user_id, Player.session_id == session_id)
+        if user_id
+        else Player.session_id == session_id
+    )
     player = db.scalar(
-        select(Player).where(
-            Player.lobby_id == lobby.id,
-            Player.session_id == session_id,
-        )
+        select(Player).where(Player.lobby_id == lobby.id, player_cond)
     )
     if not player:
         return {"status": "ok", "lobby_deleted": False}
 
-    is_host = lobby.host_session_id == session_id
+    is_host = _is_lobby_host(lobby, session_id, user_id)
     nickname = player.nickname
     lobby_code = lobby.code
 
@@ -286,7 +355,7 @@ async def lobby_websocket(websocket: WebSocket, code: str):
         player = db.scalar(
             select(Player).where(
                 Player.lobby_id == lobby.id,
-                Player.session_id == session_id,
+                or_(Player.user_id == user_id, Player.session_id == session_id),
             )
         )
         if not player:

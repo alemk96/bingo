@@ -102,6 +102,7 @@ class LobbyResponse(BaseModel):
     shared_items_count: int
     player_count: int
     is_host: bool
+    is_joined: bool = False
     created_at: datetime
     expires_at: datetime
 

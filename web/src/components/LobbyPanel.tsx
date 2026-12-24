@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   BINGO_CELL_COUNT,
@@ -15,6 +15,7 @@ export interface LobbyInfo {
   shared_items_count: number
   player_count: number
   is_host: boolean
+  is_joined?: boolean
   created_at: string
   expires_at: string
 }
@@ -90,8 +91,31 @@ export function LobbyPanel({
   const [wsConnected, setWsConnected] = useState(false)
   const [bingoAlert, setBingoAlert] = useState<BingoNotification | null>(null)
   const [activityNotice, setActivityNotice] = useState<string | null>(null)
+  const [activeLobbies, setActiveLobbies] = useState<LobbyInfo[]>([])
+  const [loadingActive, setLoadingActive] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
+
+  const loadActiveLobbies = useCallback(async () => {
+    setLoadingActive(true)
+    try {
+      const res = await fetch('/api/lobbies/active', { credentials: 'include' })
+      if (res.ok) {
+        const data = (await res.json()) as LobbyInfo[]
+        setActiveLobbies(data)
+      }
+    } catch {
+      // Ignore network errors
+    } finally {
+      setLoadingActive(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!activeLobby) {
+      void loadActiveLobbies()
+    }
+  }, [activeLobby, loadActiveLobbies])
 
   const itemsForLobby = useMemo(() => {
     if (useCurrentCard && hasCurrentCard && currentGridItems) {
@@ -260,6 +284,7 @@ export function LobbyPanel({
       setCreatedLobby(lobby)
       setFoundLobby(lobby)
       setJoinCode(lobby.code)
+      void loadActiveLobbies()
     } catch (err) {
       setCreateError(
         err instanceof Error ? err.message : t('cards.networkError'),
@@ -364,6 +389,31 @@ export function LobbyPanel({
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'reset_marks' }))
     }
+  }
+
+  const handleOpenActiveLobby = async (lobby: LobbyInfo) => {
+    setJoinError(null)
+    if (lobby.is_joined) {
+      try {
+        const meRes = await fetch(
+          `/api/lobbies/${encodeURIComponent(lobby.code)}/me`,
+          { credentials: 'include' },
+        )
+        if (meRes.ok) {
+          const sessionData = (await meRes.json()) as LobbyJoinResponse
+          setActiveLobby(sessionData.lobby)
+          setMyPlayer(sessionData.player)
+          setGridItems(sessionData.grid_items)
+          setMarked(sessionData.marked_cells)
+          setPlayers(sessionData.players)
+          return
+        }
+      } catch {
+        // Fallback to join form
+      }
+    }
+    setJoinCode(lobby.code)
+    setFoundLobby(lobby)
   }
 
   const handleLeaveLobby = async () => {
@@ -516,6 +566,87 @@ export function LobbyPanel({
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Sessioni di gioco attive (create da me o in cui sono dentro) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {t('lobby.activeSessionsTitle', { count: activeLobbies.length })}
+          </h2>
+          <button
+            type="button"
+            onClick={() => void loadActiveLobbies()}
+            disabled={loadingActive}
+            className="text-xs font-medium text-indigo-600 hover:underline disabled:opacity-50 dark:text-indigo-400"
+          >
+            {t('cards.refresh')}
+          </button>
+        </div>
+
+        {activeLobbies.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-4 text-center text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800/40 dark:text-slate-400">
+            {t('lobby.activeSessionsEmpty')}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2.5">
+            {activeLobbies.map((lobby) => (
+              <div
+                key={lobby.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3 dark:border-slate-700 dark:bg-slate-800/50"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {lobby.title}
+                    </span>
+                    <span className="rounded-full bg-slate-200/80 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                      {lobby.code}
+                    </span>
+                    {lobby.is_host && (
+                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300">
+                        {t('lobby.hostBadge')}
+                      </span>
+                    )}
+                    {lobby.is_joined && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300">
+                        {t('lobby.joinedBadge')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    {t('lobby.playersCount', { count: lobby.player_count })} ·{' '}
+                    {lobby.status}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        `${window.location.origin}/?lobby=${encodeURIComponent(lobby.code)}`,
+                        t('lobby.linkLabel'),
+                      )
+                    }
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200"
+                  >
+                    {t('lobby.copyLink')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenActiveLobby(lobby)}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    {lobby.is_joined
+                      ? t('lobby.rejoinBtn')
+                      : t('lobby.enterBtn')}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-800/40 sm:p-5">
         <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
           {t('lobby.createTitle')}

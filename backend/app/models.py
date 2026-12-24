@@ -94,6 +94,9 @@ class Lobby(Base):
     shared_items: Mapped[list[str]] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String(20), default="waiting")
     host_session_id: Mapped[str] = mapped_column(String(64), index=True)
+    host_user_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow
     )
@@ -114,6 +117,9 @@ class Player(Base):
         String(36), ForeignKey("lobbies.id", ondelete="CASCADE"), index=True
     )
     session_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[str | None] = mapped_column(
+        String(36), nullable=True, index=True
+    )
     nickname: Mapped[str] = mapped_column(String(40))
     use_shared_items: Mapped[bool] = mapped_column(Boolean, default=True)
     grid_items: Mapped[list[str]] = mapped_column(JSON)

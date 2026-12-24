@@ -41,23 +41,49 @@ def init_db() -> None:
 
     Base.metadata.create_all(bind=engine)
 
-    # Migrazione leggera per aggiungere card_shares.can_edit su DB esistenti
+    # Migrazione leggera per colonne aggiunte su DB esistenti
     with engine.begin() as conn:
         if engine.dialect.name == "sqlite":
-            cols = {
+            share_cols = {
                 row[1]
                 for row in conn.execute(text("PRAGMA table_info(card_shares)"))
             }
-            if "can_edit" not in cols:
+            if "can_edit" not in share_cols:
                 conn.execute(
                     text(
                         "ALTER TABLE card_shares ADD COLUMN can_edit BOOLEAN NOT NULL DEFAULT 0"
                     )
                 )
+            lobby_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(lobbies)"))
+            }
+            if "host_user_id" not in lobby_cols:
+                conn.execute(
+                    text("ALTER TABLE lobbies ADD COLUMN host_user_id VARCHAR(36)")
+                )
+            player_cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(players)"))
+            }
+            if "user_id" not in player_cols:
+                conn.execute(
+                    text("ALTER TABLE players ADD COLUMN user_id VARCHAR(36)")
+                )
         else:
             conn.execute(
                 text(
                     "ALTER TABLE card_shares ADD COLUMN IF NOT EXISTS can_edit BOOLEAN NOT NULL DEFAULT FALSE"
+                )
+            )
+            conn.execute(
+                text(
+                    "ALTER TABLE lobbies ADD COLUMN IF NOT EXISTS host_user_id VARCHAR(36)"
+                )
+            )
+            conn.execute(
+                text(
+                    "ALTER TABLE players ADD COLUMN IF NOT EXISTS user_id VARCHAR(36)"
                 )
             )
 
