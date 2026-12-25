@@ -33,20 +33,31 @@ def evaluate_bingo(marked: list[bool]) -> tuple[bool, bool, int]:
 
 
 class ConnectionManager:
-    """Gestisce le connessioni WebSocket attive suddivise per codice lobby."""
+    """Gestisce le connessioni WebSocket attive per codice lobby (multi-dispositivo per giocatore)."""
 
     def __init__(self) -> None:
-        self._rooms: dict[str, dict[str, WebSocket]] = defaultdict(dict)
+        self._rooms: dict[str, dict[str, set[WebSocket]]] = defaultdict(
+            lambda: defaultdict(set)
+        )
 
     async def connect(self, code: str, player_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
-        self._rooms[code][player_id] = websocket
+        self._rooms[code][player_id].add(websocket)
 
-    def disconnect(self, code: str, player_id: str) -> None:
+    def disconnect(
+        self, code: str, player_id: str, websocket: WebSocket | None = None
+    ) -> None:
         room = self._rooms.get(code)
         if not room:
             return
-        room.pop(player_id, None)
+        if websocket is None:
+            room.pop(player_id, None)
+        else:
+            sockets = room.get(player_id)
+            if sockets:
+                sockets.discard(websocket)
+                if not sockets:
+                    room.pop(player_id, None)
         if not room:
             self._rooms.pop(code, None)
 
@@ -54,14 +65,66 @@ class ConnectionManager:
         room = self._rooms.get(code)
         if not room:
             return
-        dead_players: list[str] = []
-        for player_id, ws in list(room.items()):
+        dead: list[tuple[str, WebSocket]] = []
+        for player_id, sockets in list(room.items()):
+            for ws in list(sockets):
+                try:
+                    await ws.send_json(message)
+                except Exception:
+                    dead.append((player_id, ws))
+        for player_id, ws in dead:
+            self.disconnect(code, player_id, ws)
+
+    async def send_to_player(
+        self, code: str, player_id: str, message: dict
+    ) -> None:
+        room = self._rooms.get(code)
+        if not room:
+            return
+        sockets = room.get(player_id)
+        if not sockets:
+            return
+        dead: list[WebSocket] = []
+        for ws in list(sockets):
             try:
                 await ws.send_json(message)
             except Exception:
-                dead_players.append(player_id)
-        for player_id in dead_players:
-            self.disconnect(code, player_id)
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(code, player_id, ws)
+
+
+class UserConnectionManager:
+    """Gestisce le connessioni WebSocket per utente (sync schede tra PC e telefono)."""
+
+    def __init__(self) -> None:
+        self._users: dict[str, set[WebSocket]] = defaultdict(set)
+
+    async def connect(self, user_id: str, websocket: WebSocket) -> None:
+        await websocket.accept()
+        self._users[user_id].add(websocket)
+
+    def disconnect(self, user_id: str, websocket: WebSocket) -> None:
+        sockets = self._users.get(user_id)
+        if not sockets:
+            return
+        sockets.discard(websocket)
+        if not sockets:
+            self._users.pop(user_id, None)
+
+    async def send_to_user(self, user_id: str, message: dict) -> None:
+        sockets = self._users.get(user_id)
+        if not sockets:
+            return
+        dead: list[WebSocket] = []
+        for ws in list(sockets):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect(user_id, ws)
 
 
 manager = ConnectionManager()
+user_manager = UserConnectionManager()

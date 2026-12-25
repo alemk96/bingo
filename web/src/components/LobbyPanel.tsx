@@ -6,6 +6,7 @@ import {
   type CardThemeId,
 } from '../utils/bingo'
 import { BingoBoard } from './BingoBoard'
+import { type SavedCardItem } from './SavedCardsPanel'
 
 export interface LobbyInfo {
   id: string
@@ -64,7 +65,11 @@ export function LobbyPanel({
     currentGridItems.length === BINGO_CELL_COUNT
 
   const [lobbyTitle, setLobbyTitle] = useState(defaultTitle || 'Bingo')
-  const [useCurrentCard, setUseCurrentCard] = useState(hasCurrentCard)
+  const [createSource, setCreateSource] = useState<'active' | 'saved' | 'manual'>(
+    hasCurrentCard ? 'active' : 'manual',
+  )
+  const [savedCards, setSavedCards] = useState<SavedCardItem[]>([])
+  const [selectedSavedCardId, setSelectedSavedCardId] = useState('')
   const [customText, setCustomText] = useState('')
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -120,12 +125,53 @@ export function LobbyPanel({
     }
   }, [activeLobby, loadActiveLobbies])
 
+  useEffect(() => {
+    let cancelled = false
+    async function loadCompleteSavedCards() {
+      try {
+        const res = await fetch('/api/cards', { credentials: 'include' })
+        if (!res.ok) return
+        const data = (await res.json()) as {
+          owned: SavedCardItem[]
+          shared_with_me: SavedCardItem[]
+        }
+        const complete = [...data.owned, ...data.shared_with_me].filter(
+          (c) => c.is_complete,
+        )
+        if (!cancelled) {
+          setSavedCards(complete)
+          if (complete.length > 0 && !hasCurrentCard) {
+            setCreateSource('saved')
+            setSelectedSavedCardId(complete[0].id)
+          }
+        }
+      } catch {
+        // Ignore network errors
+      }
+    }
+    void loadCompleteSavedCards()
+    return () => {
+      cancelled = true
+    }
+  }, [hasCurrentCard])
+
   const itemsForLobby = useMemo(() => {
-    if (useCurrentCard && hasCurrentCard && currentGridItems) {
+    if (createSource === 'active' && hasCurrentCard && currentGridItems) {
       return currentGridItems
     }
+    if (createSource === 'saved') {
+      const card = savedCards.find((c) => c.id === selectedSavedCardId)
+      return card ? card.grid_items : []
+    }
     return parseBulkItems(customText)
-  }, [useCurrentCard, hasCurrentCard, currentGridItems, customText])
+  }, [
+    createSource,
+    hasCurrentCard,
+    currentGridItems,
+    savedCards,
+    selectedSavedCardId,
+    customText,
+  ])
 
   const personalItems = useMemo(
     () => parseBulkItems(personalText),
@@ -223,6 +269,11 @@ export function LobbyPanel({
           const msg = JSON.parse(event.data)
           if (msg.type === 'players_update' && Array.isArray(msg.players)) {
             setPlayers(msg.players as PlayerPublic[])
+          } else if (
+            msg.type === 'my_card_sync' &&
+            Array.isArray(msg.marked_cells)
+          ) {
+            setMarked(msg.marked_cells as boolean[])
           } else if (msg.type === 'bingo_achieved') {
             setBingoAlert({
               playerId: String(msg.player_id ?? ''),
@@ -774,24 +825,74 @@ export function LobbyPanel({
             />
           </div>
 
-          {hasCurrentCard && (
+          <div className="flex flex-col gap-2">
+            {savedCards.length > 0 && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                <input
+                  type="radio"
+                  name="create-lobby-source"
+                  checked={createSource === 'saved'}
+                  onChange={() => setCreateSource('saved')}
+                  className="text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{t('lobby.useSavedCard')}</span>
+              </label>
+            )}
+
+            {createSource === 'saved' && savedCards.length > 0 && (
+              <select
+                value={selectedSavedCardId}
+                onChange={(e) => {
+                  const id = e.target.value
+                  setSelectedSavedCardId(id)
+                  const picked = savedCards.find((c) => c.id === id)
+                  if (picked) {
+                    setLobbyTitle(picked.title)
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              >
+                <option value="">{t('lobby.selectSavedCardPlaceholder')}</option>
+                {savedCards.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.title}
+                    {!c.is_owner ? ` (${c.owner_name})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {hasCurrentCard && (
+              <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                <input
+                  type="radio"
+                  name="create-lobby-source"
+                  checked={createSource === 'active'}
+                  onChange={() => setCreateSource('active')}
+                  className="text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>
+                  {t('lobby.useActiveCard', {
+                    count: BINGO_CELL_COUNT,
+                    total: BINGO_CELL_COUNT,
+                  })}
+                </span>
+              </label>
+            )}
+
             <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
               <input
-                type="checkbox"
-                checked={useCurrentCard}
-                onChange={(e) => setUseCurrentCard(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                type="radio"
+                name="create-lobby-source"
+                checked={createSource === 'manual'}
+                onChange={() => setCreateSource('manual')}
+                className="text-indigo-600 focus:ring-indigo-500"
               />
-              <span>
-                {t('lobby.useActiveCard', {
-                  count: itemsForLobby.length,
-                  total: BINGO_CELL_COUNT,
-                })}
-              </span>
+              <span>{t('lobby.useManualList')}</span>
             </label>
-          )}
+          </div>
 
-          {(!hasCurrentCard || !useCurrentCard) && (
+          {createSource === 'manual' && (
             <div>
               <div className="flex items-center justify-between text-xs">
                 <label
@@ -986,7 +1087,31 @@ export function LobbyPanel({
             </div>
 
             {!useSharedItems && (
-              <div>
+              <div className="flex flex-col gap-2">
+                {savedCards.length > 0 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const picked = savedCards.find(
+                        (c) => c.id === e.target.value,
+                      )
+                      if (picked) {
+                        setPersonalText(picked.grid_items.join('\n'))
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    <option value="">
+                      {t('lobby.selectSavedCardPlaceholder')}
+                    </option>
+                    {savedCards.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                        {!c.is_owner ? ` (${c.owner_name})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <div className="flex items-center justify-between text-xs">
                   <label
                     htmlFor="personal-items"

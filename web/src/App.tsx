@@ -143,6 +143,59 @@ function App() {
     }
   }, [cardTitle, themeId, gridItems, marked, activeCardId])
 
+  // Sincronizzazione real-time delle schede salvate tra PC e smartphone sullo stesso profilo
+  useEffect(() => {
+    if (!user) return
+
+    let disposed = false
+    let reconnectTimer: number | undefined
+    let ws: WebSocket | null = null
+
+    const connect = () => {
+      if (disposed) return
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      ws = new WebSocket(`${protocol}//${window.location.host}/api/cards/ws`)
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data)
+          if (msg.type === 'card_updated' && msg.card) {
+            const updated = msg.card as SavedCardItem
+            if (activeCardId === updated.id || editingCardId === updated.id) {
+              setCardTitle(updated.title)
+              if (isValidThemeId(updated.theme_id)) {
+                setThemeId(updated.theme_id)
+              }
+              setMarked(updated.marked_cells)
+              if (updated.is_complete) {
+                setGridItems(updated.grid_items)
+              }
+              if (editingCardId === updated.id) {
+                setDraftSlots(updated.grid_items)
+              }
+            }
+          }
+        } catch {
+          // Ignore malformed messages
+        }
+      }
+
+      ws.onclose = () => {
+        if (!disposed) {
+          reconnectTimer = window.setTimeout(connect, 2000)
+        }
+      }
+    }
+
+    connect()
+
+    return () => {
+      disposed = true
+      if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer)
+      ws?.close()
+    }
+  }, [user, activeCardId, editingCardId])
+
   const syncMarkedToServer = async (
     cardId: string | null,
     nextMarked: boolean[],

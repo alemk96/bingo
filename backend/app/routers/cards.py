@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
+from app.config import settings
 from app.db import get_db
+from app.middleware import verify_session_payload
 from app.models import CardShare, SavedCard, User
 from app.schemas import (
     BINGO_CELL_COUNT,
@@ -12,6 +14,7 @@ from app.schemas import (
     SavedCardPublic,
     SavedCardUpdateRequest,
 )
+from app.ws import user_manager
 
 router = APIRouter(prefix="/api/cards", tags=["cards"])
 
@@ -59,6 +62,26 @@ def _to_card_public(
         created_at=card.created_at,
         updated_at=card.updated_at,
     )
+
+
+@router.websocket("/ws")
+async def cards_sync_websocket(websocket: WebSocket):
+    raw_token = websocket.cookies.get(
+        settings.session_cookie_name
+    ) or websocket.query_params.get("token")
+    session_id, user_id = verify_session_payload(raw_token)
+    if not session_id or not user_id:
+        await websocket.close(code=4401)
+        return
+
+    await user_manager.connect(user_id, websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        user_manager.disconnect(user_id, websocket)
 
 
 @router.get("", response_model=CardsListResponse)
@@ -115,7 +138,7 @@ def create_card(
 
 
 @router.patch("/{card_id}", response_model=SavedCardPublic)
-def update_card(
+async def update_card(
     card_id: str,
     payload: SavedCardUpdateRequest,
     user: User = Depends(_get_current_user),
@@ -129,6 +152,12 @@ def update_card(
     if not card:
         raise HTTPException(status_code=404, detail="Scheda non trovata.")
 
+    wants_card_edit = (
+        payload.title is not None
+        or payload.theme_id is not None
+        or payload.grid_items is not None
+    )
+
     if card.owner_id == user.id:
         if payload.title is not None:
             card.title = payload.title.strip() or "Bingo"
@@ -140,7 +169,20 @@ def update_card(
             card.marked_cells = payload.marked_cells
         db.commit()
         db.refresh(card)
-        return _to_card_public(card, True, True, card.marked_cells)
+
+        result = _to_card_public(card, True, True, card.marked_cells)
+        await user_manager.send_to_user(
+            user.id,
+            {"type": "card_updated", "card": result.model_dump(mode="json")},
+        )
+        if wants_card_edit:
+            for s in card.shares:
+                shared_view = _to_card_public(card, False, s.can_edit, s.marked_cells)
+                await user_manager.send_to_user(
+                    s.shared_with_id,
+                    {"type": "card_updated", "card": shared_view.model_dump(mode="json")},
+                )
+        return result
 
     share = db.scalar(
         select(CardShare).where(
@@ -151,11 +193,6 @@ def update_card(
     if not share:
         raise HTTPException(status_code=403, detail="Accesso negato.")
 
-    wants_card_edit = (
-        payload.title is not None
-        or payload.theme_id is not None
-        or payload.grid_items is not None
-    )
     if wants_card_edit and not share.can_edit:
         raise HTTPException(
             status_code=403,
@@ -176,7 +213,19 @@ def update_card(
     db.commit()
     db.refresh(card)
     db.refresh(share)
-    return _to_card_public(card, False, share.can_edit, share.marked_cells)
+
+    result = _to_card_public(card, False, share.can_edit, share.marked_cells)
+    await user_manager.send_to_user(
+        user.id,
+        {"type": "card_updated", "card": result.model_dump(mode="json")},
+    )
+    if wants_card_edit:
+        owner_view = _to_card_public(card, True, True, card.marked_cells)
+        await user_manager.send_to_user(
+            card.owner_id,
+            {"type": "card_updated", "card": owner_view.model_dump(mode="json")},
+        )
+    return result
 
 
 @router.delete("/{card_id}")

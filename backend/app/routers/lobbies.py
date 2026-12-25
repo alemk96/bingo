@@ -405,6 +405,11 @@ async def _apply_toggle_cell(
     db.commit()
 
     await _broadcast_players_update(db, lobby)
+    await manager.send_to_player(
+        lobby.code,
+        player.id,
+        {"type": "my_card_sync", "marked_cells": marked},
+    )
 
     achieved_new = (
         (not was_bingo and now_bingo)
@@ -432,6 +437,11 @@ async def _apply_reset_marks(db: Session, lobby: Lobby, player: Player) -> None:
     )
     db.commit()
     await _broadcast_players_update(db, lobby)
+    await manager.send_to_player(
+        lobby.code,
+        player.id,
+        {"type": "my_card_sync", "marked_cells": player.marked_cells},
+    )
 
 
 @router.websocket("/{code}/ws")
@@ -476,7 +486,7 @@ async def lobby_websocket(websocket: WebSocket, code: str):
             {"type": "players_update", "players": initial_players}
         )
     except Exception:
-        manager.disconnect(normalized_code, player_id)
+        manager.disconnect(normalized_code, player_id, websocket)
         return
 
     try:
@@ -504,7 +514,7 @@ async def lobby_websocket(websocket: WebSocket, code: str):
     except WebSocketDisconnect:
         pass
     finally:
-        manager.disconnect(normalized_code, player_id)
+        manager.disconnect(normalized_code, player_id, websocket)
 
 
 @router.post("/{code}/toggle")
