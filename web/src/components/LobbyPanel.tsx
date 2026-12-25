@@ -95,6 +95,7 @@ export function LobbyPanel({
   const [loadingActive, setLoadingActive] = useState(false)
 
   const wsRef = useRef<WebSocket | null>(null)
+  const joinFormRef = useRef<HTMLFormElement | null>(null)
   const tRef = useRef(t)
   tRef.current = t
 
@@ -149,30 +150,32 @@ export function LobbyPanel({
 
     async function restoreOrLookup() {
       try {
-        const meRes = await fetch(
-          `/api/lobbies/${encodeURIComponent(initialJoinCode)}/me`,
-          { credentials: 'include' },
-        )
-        if (meRes.ok) {
-          const data = (await meRes.json()) as LobbyJoinResponse
-          if (!cancelled) {
-            setActiveLobby(data.lobby)
-            setMyPlayer(data.player)
-            setGridItems(data.grid_items)
-            setMarked(data.marked_cells)
-            setPlayers(data.players)
-          }
-          return
-        }
-
         const res = await fetch(
           `/api/lobbies/${encodeURIComponent(initialJoinCode)}`,
           { credentials: 'include' },
         )
-        if (res.ok) {
-          const lobby = (await res.json()) as LobbyInfo
-          if (!cancelled) setFoundLobby(lobby)
+        if (!res.ok) return
+        const lobby = (await res.json()) as LobbyInfo
+
+        if (lobby.is_joined) {
+          const meRes = await fetch(
+            `/api/lobbies/${encodeURIComponent(initialJoinCode)}/me`,
+            { credentials: 'include' },
+          )
+          if (meRes.ok) {
+            const data = (await meRes.json()) as LobbyJoinResponse
+            if (!cancelled) {
+              setActiveLobby(data.lobby)
+              setMyPlayer(data.player)
+              setGridItems(data.grid_items)
+              setMarked(data.marked_cells)
+              setPlayers(data.players)
+            }
+            return
+          }
         }
+
+        if (!cancelled) setFoundLobby(lobby)
       } catch {
         // Ignore initial network errors
       }
@@ -330,19 +333,6 @@ export function LobbyPanel({
     setJoinError(null)
     setFoundLobby(null)
     try {
-      const meRes = await fetch(`/api/lobbies/${encodeURIComponent(code)}/me`, {
-        credentials: 'include',
-      })
-      if (meRes.ok) {
-        const sessionData = (await meRes.json()) as LobbyJoinResponse
-        setActiveLobby(sessionData.lobby)
-        setMyPlayer(sessionData.player)
-        setGridItems(sessionData.grid_items)
-        setMarked(sessionData.marked_cells)
-        setPlayers(sessionData.players)
-        return
-      }
-
       const res = await fetch(`/api/lobbies/${encodeURIComponent(code)}`, {
         credentials: 'include',
       })
@@ -350,7 +340,24 @@ export function LobbyPanel({
       if (!res.ok) {
         throw new Error(data.detail || t('lobby.notFoundError'))
       }
-      setFoundLobby(data as LobbyInfo)
+      const lobby = data as LobbyInfo
+
+      if (lobby.is_joined) {
+        const meRes = await fetch(`/api/lobbies/${encodeURIComponent(code)}/me`, {
+          credentials: 'include',
+        })
+        if (meRes.ok) {
+          const sessionData = (await meRes.json()) as LobbyJoinResponse
+          setActiveLobby(sessionData.lobby)
+          setMyPlayer(sessionData.player)
+          setGridItems(sessionData.grid_items)
+          setMarked(sessionData.marked_cells)
+          setPlayers(sessionData.players)
+          return
+        }
+      }
+
+      setFoundLobby(lobby)
     } catch (err) {
       setJoinError(
         err instanceof Error ? err.message : t('cards.networkError'),
@@ -459,6 +466,36 @@ export function LobbyPanel({
     }
     setJoinCode(lobby.code)
     setFoundLobby(lobby)
+    window.setTimeout(() => {
+      joinFormRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      })
+    }, 50)
+  }
+
+  const handleDeleteLobby = async (code: string) => {
+    try {
+      const res = await fetch(`/api/lobbies/${encodeURIComponent(code)}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      })
+      if (res.ok) {
+        setActiveLobbies((prev) => prev.filter((l) => l.code !== code))
+        if (foundLobby?.code === code) setFoundLobby(null)
+        if (createdLobby?.code === code) setCreatedLobby(null)
+        if (activeLobby?.code === code) {
+          wsRef.current?.close()
+          setActiveLobby(null)
+          setMyPlayer(null)
+          setGridItems(null)
+          setMarked([])
+          setPlayers([])
+        }
+      }
+    } catch {
+      // Ignore network errors
+    }
   }
 
   const handleLeaveLobby = async () => {
@@ -541,6 +578,15 @@ export function LobbyPanel({
                 className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 {t('lobby.invite')}
+              </button>
+            )}
+            {activeLobby.is_host && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteLobby(activeLobby.code)}
+                className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              >
+                {t('lobby.closeForAllBtn')}
               </button>
             )}
           </div>
@@ -685,6 +731,15 @@ export function LobbyPanel({
                       ? t('lobby.rejoinBtn')
                       : t('lobby.enterBtn')}
                   </button>
+                  {lobby.is_host && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteLobby(lobby.code)}
+                      className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+                    >
+                      {t('lobby.deleteSessionBtn')}
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -871,6 +926,7 @@ export function LobbyPanel({
 
         {foundLobby && (
           <form
+            ref={joinFormRef}
             onSubmit={handleJoinLobby}
             className="mt-4 flex flex-col gap-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4"
           >

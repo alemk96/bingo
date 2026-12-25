@@ -268,6 +268,36 @@ async def join_lobby(
     return _build_join_response(lobby, player, session_id, user_id)
 
 
+@router.delete("/{code}")
+async def delete_lobby(
+    code: str,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    lobby = _get_active_lobby_or_404(db, code)
+    session_id = request.state.session_id
+    user_id = getattr(request.state, "user_id", None)
+
+    if not _is_lobby_host(lobby, session_id, user_id):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo il creatore della lobby può eliminarla.",
+        )
+
+    lobby_code = lobby.code
+    db.delete(lobby)
+    db.commit()
+
+    await manager.broadcast(
+        lobby_code,
+        {
+            "type": "lobby_closed",
+            "reason": "L'host ha eliminato la lobby.",
+        },
+    )
+    return {"status": "ok"}
+
+
 @router.post("/{code}/leave")
 async def leave_lobby(
     code: str,
